@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>暗黑核攻略工具栏</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:flex;align-items:center;gap:8px;height:100vh;padding:0 14px;background:linear-gradient(#272320,#100f10);border-bottom:1px solid #9b794c;color:#dbc7a4;font:14px "Microsoft YaHei UI",sans-serif;overflow:hidden}
+button{white-space:nowrap;font:inherit;background:linear-gradient(#393430,#171616);color:#f5dfba;border:1px solid #876e4d;min-width:36px;height:34px;padding:0 10px;cursor:pointer}
+button:hover:enabled,button:focus-visible{border-color:#ffdc8f;filter:brightness(1.25)}
+button:disabled{opacity:.48;cursor:default}
+#status{flex:1;text-align:center;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+#start{background:linear-gradient(#922616,#400806);border-color:#bf8e60;font-weight:bold;padding:0 17px}
+#back,#forward{font-size:19px}
+</style>
+<button id="back" aria-label="后退" title="后退" disabled>←</button>
+<button id="forward" aria-label="前进" title="前进" disabled>→</button>
+<button id="refresh">刷新</button>
+<button id="home">暗黑核攻略库</button>
+<span role="status" id="status">打开配装详情后即可导入</span>
+<button id="start" disabled>导入当前配装</button>
+<script>
+const el=id=>document.getElementById(id);
+const send=cmd=>window.ipc.postMessage(cmd);
+for(const id of ['home','refresh','back','forward']) el(id).onclick=()=>send(id);
+function render(target,back,forward){
+  el('back').disabled=!back;
+  el('forward').disabled=!forward;
+  el('start').disabled=!target;
+  el('start').onclick=target?()=>send('import:'+target):null;
+  const q=target&&new URL(target).searchParams;
+  el('status').textContent=q?'当前配装 · '+q.get('bd')+(q.has('var')?'　方案 '+q.get('var'):''):'打开配装详情后即可导入';
+}
+send('ready');
+</script>
+</html>

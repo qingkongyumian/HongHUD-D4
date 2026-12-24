@@ -1184,6 +1184,7 @@ function stopped(reason) {
   updateGuidance();
 }
 const importDialog=$('import-dialog');
+$('browse-d2core').onclick=()=>send({browseD2Core:true});
 const importHint='点击平台名在浏览器中查找攻略，复制链接后回到这里按 Ctrl + V。';
 $('guide-sites').onclick=e=>{
   const link=e.target.closest('a[href]');
@@ -1217,7 +1218,7 @@ function editor(open,focus=false){
 function feedback(text,busy,error=false){
   $('form').setAttribute('aria-busy',String(busy));
   $('form').dataset.result=error?'error':'';
-  $('go').disabled=$('paste-guide').disabled=$('entry').readOnly=busy;
+  $('browse-d2core').disabled=$('go').disabled=$('paste-guide').disabled=$('entry').readOnly=busy;
   $('go').textContent=busy?'读取中…':error?'重试':'读取攻略';
   $('abort-guide').textContent=busy?'取消读取':'取消';
   $('entry').setAttribute('aria-invalid',String(error));

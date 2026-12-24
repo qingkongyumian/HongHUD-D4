@@ -816,6 +816,7 @@ dialog::backdrop {background:#000a;backdrop-filter:blur(2px)}
 #importer{padding:24px 18px 8px}
 #import-dialog .entry-row{margin-top:10px}
 #entry{flex:1;min-width:0}
+#import-dialog #browse-d2core{width:100%;margin-bottom:16px}
 #guide-sites{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-top:12px;color:#c6b398}
 #guide-sites a{color:var(--accent-hi);text-decoration:underline;text-underline-offset:3px}
 #guide-sites a:hover,#guide-sites a:focus-visible{color:#fff0d5}

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod build_cache;
+mod d2core_browser;
 mod guide_import;
 mod platform;
 use platform::Source;
@@ -53,6 +54,7 @@ mod world_boss;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 enum Action {
+    Browser(d2core_browser::Command),
     Update(Value),
     Panel(String),
     Import(u64, String),
@@ -404,7 +406,8 @@ fn run() -> Result<()> {
     let mut boss = world_boss::Timer::new(&home);
     let mut last_text = String::new();
     let mut startup = std::env::args().skip_while(|a| a != "--import").nth(1);
-    events.run(move |event,_,flow|{
+    let mut browser = None::<d2core_browser::Browser>;
+    events.run(move |event,events,flow|{
         let _keep=(&window,&remote_window,&lock);
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(250));
         match event{
@@ -435,6 +438,27 @@ fn run() -> Result<()> {
                     ui(&panel,"updateStatus({state:'error',message:'安装目录不可写'})");
                 }else{ui(&panel,&format!("updateStatus({status})"));}
             }
+            Event::WindowEvent{event,window_id,..} if browser.as_ref().is_some_and(|b| b.window.id()==window_id)=>{
+                if let Some(b)=browser.as_ref(){
+                    match event {
+                        WindowEvent::CloseRequested => b.window.set_visible(false),
+                        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged{..} => b.resize(),
+                        _=>{}
+                    }
+                }
+            }
+            Event::UserEvent(Action::Browser(cmd))=>{
+                if let Some(b)=browser.as_mut(){
+                    if let Some(link)=b.command(cmd){
+                        b.window.set_visible(false);
+                        window.set_minimized(false);
+                        window.set_focus();
+                        if pending.is_none() && offered.is_none() {
+                            ui(&panel,&format!("readGuide({},true)",json!(link)));
+                        }
+                    }
+                }
+            }
             Event::UserEvent(Action::Panel(raw))=>{
                 let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
                 if cmd.get("targetCard").is_some(){
@@ -443,6 +467,20 @@ fn run() -> Result<()> {
                 }
                 if cmd.get("build_key").is_some() && cmd["build_key"]!=engine.key {return;}
                 let ready=cmd["ready"]==true;
+                if cmd["browseD2Core"]==true {
+                    if pending.is_some() || offered.is_some() {return;}
+                    if browser.is_none(){
+                        match d2core_browser::Browser::new(events,&mut context,proxy.clone()){
+                            Ok(b)=>browser=Some(b),
+                            Err(e)=>{
+                                diagnostics.record(Level::Error,"d2core_browser_failed",&e.to_string());
+                                message(&panel,"内置浏览器启动失败，请用下方暗黑核链接打开网页。",false);
+                            }
+                        }
+                    }
+                    if let Some(b)=browser.as_mut(){b.show();}
+                    return;
+                }
                 if let Some(url) = cmd["guideSite"].as_str() {
                     if GUIDE_SITES.contains(&url) && !open_url(url) {
                         ui(&panel, "$('feedback').textContent='无法打开浏览器，请右键复制平台链接。'");
@@ -729,6 +767,7 @@ fn run() -> Result<()> {
                     let _=shelf::purge_removed(&home,id);
                     false
                 });
+                if let Some(b)=browser.as_mut(){b.refresh();}
                 boss.tick(&panel);
                 if let Some(e)=engine.start_error.take() {
                     diagnostics.record(Level::Error,"desktop_overlay_start_failed",&e);

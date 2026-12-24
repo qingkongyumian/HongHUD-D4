@@ -634,3 +634,16 @@ test('bookmark and cancel never request activation',()=>{
   assert.deepEqual(messages.shift(),{cancel_import:true});
   assert.equal(e.go.disabled,false);
 });
+
+test('embedded D2Core opens separately and hands the chosen variant to online preview', () => {
+  const {context:c,elements:e,messages}=panel();
+  e['browse-d2core'].onclick();
+  assert.deepEqual(messages.shift(),{browseD2Core:true});
+  const link='https://www.d2core.com/d4/planner?bd=aB_7&var=3';
+  c.readGuide(link,true);
+  assert.equal(e.entry.value,link);
+  assert.equal(e['browse-d2core'].disabled,true);
+  assert.deepEqual(messages.shift(),{import:link,online:true});
+  c.feedback('网络错误',false,true);
+  assert.equal(e['browse-d2core'].disabled,false);
+});
