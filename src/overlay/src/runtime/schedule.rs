@@ -63,8 +63,17 @@ impl<'a> CardTask<'a> {
         targets: &'a [GearAffixes],
         wheel: Option<&'a Arc<talisman::Plan>>,
     ) -> Self {
+        Self::select_with_recording(mode, targets, wheel, false)
+    }
+
+    pub(crate) fn select_with_recording(
+        mode: WorkMode,
+        targets: &'a [GearAffixes],
+        wheel: Option<&'a Arc<talisman::Plan>>,
+        recording_gear: bool,
+    ) -> Self {
         match mode {
-            WorkMode::Equipment if !targets.is_empty() => Self::Equipment(targets),
+            WorkMode::Equipment if !targets.is_empty() || recording_gear => Self::Equipment(targets),
             WorkMode::Talisman => wheel.map_or(Self::Skip, Self::Talisman),
             _ => Self::Skip,
         }

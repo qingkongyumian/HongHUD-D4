@@ -1,6 +1,10 @@
 #![windows_subsystem = "windows"]
 
+mod ai_advisor;
 mod build_cache;
+#[path = "../../shared/character_snapshot.rs"]
+mod character_snapshot;
+mod character_store;
 mod d2core_browser;
 mod guide_import;
 mod platform;
@@ -60,6 +64,12 @@ enum Action {
     Import(u64, String),
     Verification(u64),
     ImportProgress(u64, &'static str),
+    AdviceDone {
+        ticket: u64,
+        ok: bool,
+        answer: String,
+        sources: Vec<(String, String)>,
+    },
 }
 
 struct Pending {
@@ -349,6 +359,7 @@ fn run() -> Result<()> {
     let session = home.join("session");
     fs::create_dir_all(&session)?;
     target_card::clear(&session);
+    character_store::CharacterStoreManager::clear_session_files(&session);
     let old_status = session.join("status.json");
     if old_status.is_file() {
         fs::remove_file(old_status)?;
@@ -378,7 +389,10 @@ fn run() -> Result<()> {
         .with_custom_protocol("hudart".into(), |_, request| panel_art::image(request.uri().path()))
         .with_html(&panel_html)
         .with_ipc_handler(move |r| {
-            if r.body().len() <= 4096 || (r.body().starts_with("{\"targetCard\":") && r.body().len() <= target_card::ipc_limit()) {
+            if r.body().len() <= 4096
+                || (r.body().starts_with("{\"targetCard\":") && r.body().len() <= target_card::ipc_limit())
+                || (r.body().starts_with("{\"advisor\":") && r.body().len() <= 262_144)
+            {
                 let _ = tx.send_event(Action::Panel(r.body().clone()));
             }
         })
@@ -407,6 +421,11 @@ fn run() -> Result<()> {
     let mut last_text = String::new();
     let mut startup = std::env::args().skip_while(|a| a != "--import").nth(1);
     let mut browser = None::<d2core_browser::Browser>;
+    let mut characters = character_store::CharacterStoreManager::load(&home);
+    let _ = characters.write_control(&engine.session);
+    let mut ai_settings = ai_advisor::AiSettings::load(&home);
+    let mut advice_ticket = 0u64;
+    let mut advice_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
     events.run(move |event,events,flow|{
         let _keep=(&window,&remote_window,&lock);
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(250));
@@ -459,8 +478,233 @@ fn run() -> Result<()> {
                     }
                 }
             }
+            Event::UserEvent(Action::AdviceDone { ticket, ok, answer, sources }) => {
+                if ticket != advice_ticket { return; }
+                advice_cancel = None;
+                ui(&panel, &format!("advisorResult({})", json!({
+                    "ok": ok,
+                    "answer": answer,
+                    "sources": sources,
+                })));
+            }
             Event::UserEvent(Action::Panel(raw))=>{
                 let Ok(cmd)=serde_json::from_str::<Value>(&raw) else{return;};
+                if cmd.get("advisor").is_some() {
+                    let action = cmd["advisor"].as_str().unwrap_or("");
+                    let prompt_opts = |c: &Value| ai_advisor::PromptOptions {
+                        detail: c["detail"].as_str().unwrap_or("comparison").to_owned(),
+                        focus: c["focus"].as_str().unwrap_or("full").to_owned(),
+                        focus_slot: c["focusSlot"].as_str().map(str::to_owned),
+                        question: c["question"].as_str().unwrap_or("").to_owned(),
+                        history: serde_json::from_value(c["history"].clone()).unwrap_or_default(),
+                    };
+                    let current_opt = (!current.is_null()).then_some(&current);
+                    let variant_idx = engine.saved_variant.unwrap_or(0);
+                    match action {
+                        "state" => {
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorSettings({})", ai_settings.ui_state()));
+                        }
+                        "toggleRecording" => {
+                            characters.recording_gear = cmd["on"].as_bool().unwrap_or(!characters.recording_gear);
+                            let _ = characters.write_control(&engine.session);
+                            let note = if characters.recording_gear {
+                                if !current.is_null() && engine.child.is_none() {
+                                    engine.start_error = engine.ensure_running().err();
+                                }
+                                if current.is_null() {
+                                    "已开启录制状态；请先打开任意攻略以启动游戏内识别引擎，再进游戏按 C 悬停已穿装备。"
+                                } else {
+                                    "已开启已穿装备录制：切回游戏按 C 逐个悬停装备即可自动收录。"
+                                }
+                            } else {
+                                "已停止录制已穿装备。"
+                            };
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(note)));
+                        }
+                        "startPageScan" => {
+                            characters.page_scan_until_ms = character_snapshot::now_unix_ms() + 60_000;
+                            let _ = characters.write_control(&engine.session);
+                            if !current.is_null() && engine.child.is_none() {
+                                engine.start_error = engine.ensure_running().err();
+                            }
+                            let note = if current.is_null() {
+                                "已开启 60 秒扫描状态；请先打开任意攻略以启动识别引擎。"
+                            } else {
+                                "已开启 60 秒自动采集：请切回游戏依次打开护身符、技能、巅峰、战争计划或雇佣兵页面。"
+                            };
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(note)));
+                        }
+                        "stopPageScan" => {
+                            characters.page_scan_until_ms = 0;
+                            let _ = characters.write_control(&engine.session);
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, "advisorToast('已停止自动采集角色页。')");
+                        }
+                        "scanPageNow" => {
+                            characters.scan_page_ticket += 1;
+                            let _ = characters.write_control(&engine.session);
+                            let note = if current.is_null() {
+                                "请先打开任意攻略以启动识别引擎。"
+                            } else {
+                                if engine.child.is_none() {
+                                    engine.start_error = engine.ensure_running().err();
+                                }
+                                "已发送当前页扫描请求，请保持游戏画面在前台。"
+                            };
+                            ui(&panel, &format!("advisorToast({})", json!(note)));
+                        }
+                        "selectProfile" => {
+                            let res = characters.select_profile(cmd["id"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            if let Err(e) = res { ui(&panel, &format!("advisorToast({})", json!(e))); }
+                        }
+                        "createProfile" => {
+                            let name = cmd["name"].as_str().unwrap_or("");
+                            let class = cmd["className"].as_str().unwrap_or("");
+                            let res = characters.create_profile(name, class);
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "已新建角色档案。".into()))));
+                        }
+                        "renameProfile" => {
+                            let res = characters.rename_profile(cmd["name"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "已更新角色名称。".into()))));
+                        }
+                        "deleteProfile" => {
+                            let res = characters.delete_profile(cmd["id"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "已删除角色档案。".into()))));
+                        }
+                        "clearProfile" => {
+                            let res = characters.clear_active_profile();
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "已清空当前角色快照。".into()))));
+                        }
+                        "toggleLock" => {
+                            let res = characters.toggle_lock(cmd["slot"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            if let Err(e) = res { ui(&panel, &format!("advisorToast({})", json!(e))); }
+                        }
+                        "swapSlots" => {
+                            let left = cmd["left"].as_str().unwrap_or("戒指一");
+                            let right = cmd["right"].as_str().unwrap_or("戒指二");
+                            let res = characters.swap_slots(left, right);
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| format!("已互换 {left} 与 {right}。")))));
+                        }
+                        "deleteSlot" => {
+                            let res = characters.delete_slot(cmd["slot"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            if let Err(e) = res { ui(&panel, &format!("advisorToast({})", json!(e))); }
+                        }
+                        "upsertSlot" => {
+                            let parsed = serde_json::from_value::<character_snapshot::EquippedItemSnapshot>(cmd["item"].clone());
+                            let msg = match parsed {
+                                Ok(item) => characters.upsert_slot(item).err().unwrap_or_else(|| "已保存部位信息。".into()),
+                                Err(_) => "装备字段格式无效。".into(),
+                            };
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
+                        }
+                        "saveSections" => {
+                            let kind = cmd["kind"].as_str().unwrap_or("");
+                            let text = cmd["text"].as_str().unwrap_or("");
+                            let res = characters.save_section(kind, text);
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "已保存配置内容。".into()))));
+                        }
+                        "editDraft" => {
+                            characters.edit_draft(cmd["kind"].as_str().unwrap_or(""), cmd["text"].as_str().unwrap_or(""));
+                        }
+                        "confirmDraft" => {
+                            let kind = cmd["kind"].as_str().unwrap_or("");
+                            let text = cmd["text"].as_str();
+                            let res = characters.confirm_draft(kind, text);
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(res.err().unwrap_or_else(|| "草稿已确认并追加到角色配置。".into()))));
+                        }
+                        "discardDraft" => {
+                            characters.discard_draft(cmd["kind"].as_str().unwrap_or(""));
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            ui(&panel, "advisorToast('已丢弃该页草稿。')");
+                        }
+                        "previewPrompt" => {
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
+                            ui(&panel, &format!("advisorPreview({})", json!(prompt)));
+                        }
+                        "copyPrompt" => {
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
+                            let msg = match ai_advisor::copy_text_to_clipboard(&prompt) {
+                                Ok(()) => "已复制诊断包到剪贴板，可直接粘贴给任意 AI。".to_owned(),
+                                Err(e) => e,
+                            };
+                            ui(&panel, &format!("advisorPreview({})", json!(prompt)));
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
+                        }
+                        "openAi" => {
+                            let target = cmd["target"].as_str().unwrap_or("chatgpt");
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
+                            let msg = match ai_advisor::copy_text_to_clipboard(&prompt) {
+                                Ok(()) => match ai_advisor::open_web_ai(target) {
+                                    Ok(note) => note.to_owned(),
+                                    Err(e) => e,
+                                },
+                                Err(e) => e,
+                            };
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
+                        }
+                        "runCodex" => {
+                            if let Some(old) = advice_cancel.take() { old.store(true, std::sync::atomic::Ordering::Relaxed); }
+                            advice_ticket += 1;
+                            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            advice_cancel = Some(std::sync::Arc::clone(&cancel));
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
+                            ui(&panel, "advisorBusy(true, '正在调用本机 Codex 进行诊断，可收起窗口继续游戏…')");
+                            ai_advisor::start_codex(advice_ticket, prompt, cancel, proxy.clone());
+                        }
+                        "runApi" => {
+                            if let Some(old) = advice_cancel.take() { old.store(true, std::sync::atomic::Ordering::Relaxed); }
+                            advice_ticket += 1;
+                            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            advice_cancel = Some(std::sync::Arc::clone(&cancel));
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
+                            ui(&panel, "advisorBusy(true, '正在请求配置的 AI API…')");
+                            ai_advisor::start_api(advice_ticket, ai_settings.clone(), prompt, cancel, proxy.clone());
+                        }
+                        "cancelAdvice" => {
+                            if let Some(old) = advice_cancel.take() { old.store(true, std::sync::atomic::Ordering::Relaxed); }
+                            advice_ticket += 1;
+                            ui(&panel, "advisorBusy(false, '已取消本次诊断。')");
+                        }
+                        "saveAiSettings" => {
+                            let url = cmd["apiBaseUrl"].as_str().unwrap_or("").trim().to_owned();
+                            let model = cmd["apiModel"].as_str().unwrap_or("").trim().to_owned();
+                            let key = cmd["apiKey"].as_str().map(str::trim);
+                            let mut next = ai_settings.clone();
+                            next.api_base_url = if url.is_empty() { ai_advisor::AiSettings::default().api_base_url } else { url };
+                            next.api_model = if model.is_empty() { ai_advisor::AiSettings::default().api_model } else { model };
+                            if let Some(k) = key.filter(|s| !s.is_empty()) {
+                                next.api_key = k.to_owned();
+                            }
+                            let msg = match next.save(&home) {
+                                Ok(()) => { ai_settings = next; "已保存 API 直连配置。".to_owned() }
+                                Err(e) => e,
+                            };
+                            ui(&panel, &format!("advisorSettings({})", ai_settings.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
+                        }
+                        "openSourceUrl" => {
+                            if let Some(url) = cmd["url"].as_str().filter(|u| u.starts_with("https://")) {
+                                let _ = open_url(url);
+                            }
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 if cmd.get("targetCard").is_some(){
                     target_card::save(&engine,&current,&cmd);
                     return;
@@ -511,6 +755,8 @@ fn run() -> Result<()> {
                     let english=fs::read_to_string(home.join("game-language.txt")).is_ok_and(|s|s=="enUS");
                     ui(&panel,&format!("loadLanguagePack('{}',{english})",STANDARD.encode(include_bytes!("../../../data/import-enUS.json.gz"))));
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
+                    ui(&panel,&format!("advisorState({})",characters.ui_state()));
+                    ui(&panel,&format!("advisorSettings({})",ai_settings.ui_state()));
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
                     }
@@ -768,6 +1014,10 @@ fn run() -> Result<()> {
                     false
                 });
                 if let Some(b)=browser.as_mut(){b.refresh();}
+                if let Some(note)=characters.poll_session(&engine.session) {
+                    ui(&panel,&format!("advisorState({})",characters.ui_state()));
+                    ui(&panel,&format!("advisorToast({})",json!(note)));
+                }
                 boss.tick(&panel);
                 if let Some(e)=engine.start_error.take() {
                     diagnostics.record(Level::Error,"desktop_overlay_start_failed",&e);

@@ -9,6 +9,10 @@ on:
       version:
         description: 'Test build version (e.g. v1.2.3-rc.1)'
         required: true
+      publish_release:
+        description: 'Publish a GitHub Release with the built ZIP'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +21,7 @@ jobs:
   build-windows:
     runs-on: windows-latest
     outputs:
+      version: ${{ steps.ver.outputs.version }}
       stable: ${{ steps.ver.outputs.stable }}
       tag_object: ${{ steps.ver.outputs.tag_object }}
     steps:
@@ -31,6 +36,9 @@ jobs:
         shell: pwsh
         env:
           MANUAL_VERSION: ${{ inputs.version }}
+          ALLOW_BRANCH_RELEASE: ${{ github.repository != 'HongHUD/HongHUD-D4' }}
+          ALLOW_LIGHTWEIGHT_TAG: ${{ github.repository != 'HongHUD/HongHUD-D4' }}
+          PUBLISH_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
         run: node scripts/release/prepare-release.cjs
 
       - name: Locate x64 Windows SDK tools
@@ -56,7 +64,7 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
+          if ($env:GITHUB_REPOSITORY -eq 'HongHUD/HongHUD-D4' -and $env:GITHUB_EVENT_NAME -eq 'push' -and $env:VERSION -match '^v[0-9]+\.[0-9]+\.[0-9]+$' -and !$env:HONGHUD_UPDATE_PUBLIC_KEY) { throw 'Missing UPDATE_PUBLIC_KEY' }
           ./scripts/build/Build-HongHUD.ps1 -Version $env:VERSION
           $stage = Get-Content -LiteralPath dist/last-build.txt
           foreach ($path in "$stage/HongHUD-D4.exe", "$stage/bin/HongHUD-Overlay.exe") {
@@ -103,7 +111,9 @@ jobs:
 
   publish:
     needs: build-windows
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
     runs-on: ubuntu-latest
     environment: server-updates
     permissions:
@@ -120,6 +130,7 @@ jobs:
           path: source
           ref: ${{ github.sha }}
       - name: Check the tag has not moved during the build or approval
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED: ${{ needs.build-windows.outputs.tag_object }}
@@ -136,22 +147,24 @@ jobs:
           $delimiter = [guid]::NewGuid().ToString('N')
           "notes<<$delimiter`n$notes`n$delimiter" >> $env:GITHUB_OUTPUT
       - name: Sign stable update feed
-        if: needs.build-windows.outputs.stable == 'true'
+        if: needs.build-windows.outputs.stable == 'true' && (github.repository == 'HongHUD/HongHUD-D4' || vars.UPDATE_PUBLIC_KEY != '')
         shell: pwsh
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
           UPDATE_PRIVATE_KEY: ${{ secrets.UPDATE_PRIVATE_KEY }}
           HONGHUD_UPDATE_PUBLIC_KEY: ${{ vars.UPDATE_PUBLIC_KEY }}
         run: ./source/scripts/release/Sign-UpdateManifest.ps1 -Zip "dist/HongHUD-D4-$env:VERSION-test-windows-x64.zip" -Version $env:VERSION -OutputFile dist/latest.json
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          name: "HongHUD-D4 ${{ github.ref_name }} (Windows x64)"
+          tag_name: ${{ needs.build-windows.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: "HongHUD-D4 ${{ needs.build-windows.outputs.version }} (Windows x64)"
           fail_on_unmatched_files: true
           prerelease: ${{ needs.build-windows.outputs.stable != 'true' }}
           generate_release_notes: true
           body: |
-            **HongHUD · 洪哥暗黑4助手 ${{ github.ref_name }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
+            **HongHUD · 洪哥暗黑4助手 ${{ needs.build-windows.outputs.version }}**（Windows x64 轻量版，由 GitHub Actions 自动构建）
 
             本版两个 HongHUD 程序均未签名，可通过随附的 SHA-256 文件校验 ZIP。商店签名版可从 [Microsoft Store](https://apps.microsoft.com/detail/9NJB0SHCMS8P) 安装。
 

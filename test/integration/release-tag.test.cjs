@@ -89,3 +89,48 @@ test('invalid releases stop before modifying the checkout or exporting any data'
   assert.equal(git('status','--porcelain'),'');
   assert.equal(fs.existsSync(path.join(cwd,'outputs')),false);
 });
+
+test('fork mode allows lightweight tags on feature branches and dispatch release notes',t=>{
+  const {cwd,git,read} = checkout(t);
+  git('commit','--allow-empty','-qm','feat: add d2core browser');
+  git('tag','v0.0.11');
+  const output = path.join(cwd,'outputs');
+  const runFork = (version,event,extra={})=>execFileSync(process.execPath,[prepare],{
+    cwd,stdio:'pipe',env:{
+      ...process.env,
+      GITHUB_OUTPUT:output,
+      GIT_CONFIG_NOSYSTEM:'1',
+      GIT_CONFIG_GLOBAL:path.join(cwd,'empty.gitconfig'),
+      GITHUB_EVENT_NAME:event,
+      GITHUB_REF_NAME:event==='push'?version:'feature/d2core-browser',
+      MANUAL_VERSION:version,
+      ALLOW_BRANCH_RELEASE:'true',
+      ALLOW_LIGHTWEIGHT_TAG:'true',
+      ...extra,
+    }
+  });
+  runFork('v0.0.11','push');
+  assert.equal(read('dist/release-notes.md'),'feat: add d2core browser\n');
+  assert.equal(
+    read('outputs'),
+    'tag_object='+git('rev-parse','HEAD')+'\nversion=v0.0.11\nstable=true\n'
+  );
+  const dispatch = checkout(t);
+  dispatch.git('commit','--allow-empty','-qm','feat: manual publish');
+  execFileSync(process.execPath,[prepare],{
+    cwd:dispatch.cwd,stdio:'pipe',env:{
+      ...process.env,
+      GITHUB_OUTPUT:path.join(dispatch.cwd,'outputs'),
+      GIT_CONFIG_NOSYSTEM:'1',
+      GIT_CONFIG_GLOBAL:path.join(dispatch.cwd,'empty.gitconfig'),
+      GITHUB_EVENT_NAME:'workflow_dispatch',
+      GITHUB_REF_NAME:'feature/d2core-browser',
+      MANUAL_VERSION:'v0.0.12-rc.1',
+      ALLOW_BRANCH_RELEASE:'true',
+      ALLOW_LIGHTWEIGHT_TAG:'true',
+      PUBLISH_RELEASE:'true',
+    }
+  });
+  assert.equal(dispatch.read('dist/release-notes.md'),'feat: manual publish\n');
+  assert.equal(dispatch.read('outputs'),'version=v0.0.12-rc.1\nstable=false\n');
+});

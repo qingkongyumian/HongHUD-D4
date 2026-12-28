@@ -7,7 +7,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Observed {
     base: Option<(&'static str, u32)>,
-    quality: Option<u32>,
+    pub(super) quality: Option<u32>,
     pub(super) quality_bonus: Option<u32>,
     transmuted: bool,
     marks: Vec<String>,
@@ -205,6 +205,22 @@ impl Observed {
             self.marks.push(format!("本件回火 · {name} +{value}"));
         }
         icon
+    }
+}
+
+pub(super) fn badge_flags(job: &ScanJob, left: i32, row: RectI) -> (bool, bool) {
+    let crop = job.crop;
+    if job.height != 1440
+        || crop.w <= 0
+        || crop.h <= 0
+        || job.pixels.len() != crop.w as usize * crop.h as usize * 4
+    {
+        return (false, false);
+    }
+    match badge(job, left, row) {
+        Some(Badge::Greater) => (true, false),
+        Some(Badge::Defense) => (false, true),
+        None => (false, false),
     }
 }
 

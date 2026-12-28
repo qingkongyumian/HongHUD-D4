@@ -575,11 +575,53 @@ pub struct DesktopSession {
     pub read_failed: bool,
     dir: PathBuf,
     selection_modified: Option<std::time::SystemTime>,
+    control_modified: Option<std::time::SystemTime>,
+    control: crate::character_snapshot::CaptureControl,
     next_poll: Instant,
+    next_control_poll: Instant,
     last_status: Option<Snapshot>,
 }
 
 impl DesktopSession {
+    pub fn capture_control(&mut self) -> &crate::character_snapshot::CaptureControl {
+        let now = Instant::now();
+        if now >= self.next_control_poll {
+            self.next_control_poll = now + Duration::from_millis(120);
+            let path = self.dir.join(crate::character_snapshot::CAPTURE_CONTROL_FILE);
+            match fs::metadata(&path).and_then(|m| m.modified()) {
+                Ok(modified) => {
+                    if self.control_modified != Some(modified) {
+                        if let Ok(bytes) = fs::read(&path) {
+                            if let Ok(control) = serde_json::from_slice(&bytes) {
+                                self.control = control;
+                                self.control_modified = Some(modified);
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    self.control = crate::character_snapshot::CaptureControl::default();
+                    self.control_modified = None;
+                }
+            }
+        }
+        &self.control
+    }
+
+    pub fn publish_observed_gear(&self, event: &crate::character_snapshot::ObservedGearEvent) {
+        let Ok(data) = serde_json::to_vec(event) else { return };
+        let pending = self.dir.join("observed_gear.tmp");
+        let _ = fs::write(&pending, data)
+            .and_then(|()| fs::rename(&pending, self.dir.join(crate::character_snapshot::OBSERVED_GEAR_FILE)));
+    }
+
+    pub fn publish_observed_page(&self, event: &crate::character_snapshot::ObservedPageEvent) {
+        let Ok(data) = serde_json::to_vec(event) else { return };
+        let pending = self.dir.join("observed_page.tmp");
+        let _ = fs::write(&pending, data)
+            .and_then(|()| fs::rename(&pending, self.dir.join(crate::character_snapshot::OBSERVED_PAGE_FILE)));
+    }
+
     // Separate from selection.json: reminders must not reset tracking or visibility.
     pub fn boss_notice(&self, now: i64) -> Option<BossBadge> {
         let raw = fs::read(self.dir.join("boss.json")).ok()?;
@@ -611,7 +653,10 @@ impl DesktopSession {
             stopping: false,
             read_failed: false,
             selection_modified: None,
+            control_modified: None,
+            control: crate::character_snapshot::CaptureControl::default(),
             next_poll: Instant::now(),
+            next_control_poll: Instant::now(),
             last_status: None,
         }
     }

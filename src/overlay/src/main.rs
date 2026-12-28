@@ -18,6 +18,8 @@ mod background;
 mod build_data;
 mod capture;
 mod character_class;
+#[path = "../../shared/character_snapshot.rs"]
+mod character_snapshot;
 mod desktop_session;
 mod feedback;
 mod hellwyrm;
@@ -569,6 +571,11 @@ fn run_overlay(
     let mut jobs = runtime::Jobs {
         matcher, skills: skill_search, paragon: paragon_guide, cards: affix_scanner, warplan_trace,
     };
+    let mut gear_seq = 0u64;
+    let mut page_seq = 0u64;
+    let mut last_scan_ticket = 0u64;
+    let mut last_auto_scene: Option<Scene> = None;
+    let mut next_auto_page_scan = Instant::now();
 
     loop {
         let was_visible = overlay.visibility.enabled();
@@ -653,6 +660,48 @@ fn run_overlay(
         }
         jobs.paragon.set_context(&build, overlay.variant_idx);
         let variant = &build.variants[overlay.variant_idx];
+        let control = desktop.as_mut().map(|d| d.capture_control().clone()).unwrap_or_default();
+        jobs.cards.set_recording_gear(control.recording_gear);
+        if let Some(session) = desktop.as_ref() {
+            while let Some(item) = jobs.cards.take_observed_gear() {
+                gear_seq += 1;
+                session.publish_observed_gear(&character_snapshot::ObservedGearEvent {
+                    seq: gear_seq,
+                    captured_at_ms: character_snapshot::now_unix_ms(),
+                    game_class: class_tracker.confirmed().map(|c| c.id().to_owned()),
+                    item,
+                });
+            }
+            if let Some((ticket, result)) = jobs.cards.poll_page_scan() {
+                page_seq += 1;
+                let event = match result {
+                    Ok(raw) => {
+                        let (kind, lines) = character_snapshot::classify_and_filter_page(&raw);
+                        character_snapshot::ObservedPageEvent {
+                            seq: page_seq,
+                            ticket,
+                            captured_at_ms: character_snapshot::now_unix_ms(),
+                            page_kind: kind.map(str::to_owned),
+                            lines,
+                            error: if kind.is_none() {
+                                Some("未能识别当前页面类型，请打开护身符、技能、巅峰、战争计划或雇佣兵页面后再试".into())
+                            } else {
+                                None
+                            },
+                        }
+                    }
+                    Err(error) => character_snapshot::ObservedPageEvent {
+                        seq: page_seq,
+                        ticket,
+                        captured_at_ms: character_snapshot::now_unix_ms(),
+                        page_kind: None,
+                        lines: Vec::new(),
+                        error: Some(error),
+                    },
+                };
+                session.publish_observed_page(&event);
+            }
+        }
         let has_affix_targets = !variant.gear_affixes.is_empty();
         if reset_context {
             plans = runtime::Plans::new(&build, overlay.variant_idx);
@@ -733,7 +782,7 @@ fn run_overlay(
         if matches!(page.mode, WorkMode::Equipment | WorkMode::Talisman) {
             if button_changed || page.equipment_pointer.is_none_or(|(px, py)| x.abs_diff(px).max(y.abs_diff(py)) > 5) {
                 page.equipment_pointer = Some((x, y));
-                if (page.mode == WorkMode::Equipment && has_affix_targets) || page.panels.talisman.is_some() {
+                if (page.mode == WorkMode::Equipment && (has_affix_targets || control.recording_gear)) || page.panels.talisman.is_some() {
                     capture_pace.equipment_hover(now);
                 } else {
                     capture_pace.activity(now, CaptureScene::Equipment);
@@ -879,8 +928,12 @@ fn run_overlay(
                 }
             }
         }
-        let card_task = runtime::schedule::CardTask::select(page.mode, &variant.gear_affixes,
-            plans.talisman.as_ref().filter(|_| page.panels.talisman.is_some()));
+        let card_task = runtime::schedule::CardTask::select_with_recording(
+            page.mode,
+            &variant.gear_affixes,
+            plans.talisman.as_ref().filter(|_| page.panels.talisman.is_some()),
+            control.recording_gear,
+        );
         let scanning_affixes = matches!(card_task, runtime::schedule::CardTask::Equipment(_));
         let scanning_cards = !matches!(card_task, runtime::schedule::CardTask::Skip);
         let had_affix = affix_trace.is_some() && jobs.cards.views().iter().any(Option::is_some);
@@ -1091,6 +1144,50 @@ fn run_overlay(
         }
         let state = publication.status(&page, presentation.retry_at.is_some(), wrong_class,
             scanning_affixes, status, jobs.matcher.is_some(), (target.width, target.height));
+        drop(publication);
+        if let Some(session) = desktop.as_ref() {
+            if control.scan_page_ticket != last_scan_ticket {
+                last_scan_ticket = control.scan_page_ticket;
+                if usable && !frame_bgra.is_empty() {
+                    if !jobs.cards.submit_page_scan(last_scan_ticket, &frame_bgra, (target.width, target.height)) {
+                        page_seq += 1;
+                        session.publish_observed_page(&character_snapshot::ObservedPageEvent {
+                            seq: page_seq,
+                            ticket: last_scan_ticket,
+                            captured_at_ms: character_snapshot::now_unix_ms(),
+                            page_kind: None,
+                            lines: Vec::new(),
+                            error: Some("识别引擎忙，请稍后重试".into()),
+                        });
+                    }
+                } else {
+                    page_seq += 1;
+                    session.publish_observed_page(&character_snapshot::ObservedPageEvent {
+                        seq: page_seq,
+                        ticket: last_scan_ticket,
+                        captured_at_ms: character_snapshot::now_unix_ms(),
+                        page_kind: None,
+                        lines: Vec::new(),
+                        error: Some("请先切回暗黑破坏神 IV 游戏窗口后再扫描".into()),
+                    });
+                }
+            } else if control.page_scan_until_ms > character_snapshot::now_unix_ms() && usable && !frame_bgra.is_empty() {
+                let scene = scene_tracker.actionable();
+                let scannable = matches!(
+                    scene,
+                    Scene::Talisman | Scene::SkillTree(_) | Scene::Paragon(_) | Scene::Warplan
+                        | Scene::Mercenary | Scene::Expertise | Scene::SoulShards | Scene::Assignment
+                );
+                if scannable && (last_auto_scene != Some(scene) || now >= next_auto_page_scan) {
+                    if jobs.cards.submit_page_scan(0, &frame_bgra, (target.width, target.height)) {
+                        last_auto_scene = Some(scene);
+                        next_auto_page_scan = now + Duration::from_millis(2500);
+                    }
+                }
+            } else {
+                last_auto_scene = None;
+            }
+        }
         note_state(&mut last_state, state);
         if let Some(desktop) = &mut desktop {
             desktop.publish(DesktopStatus {

@@ -6,12 +6,16 @@ function git(...args) {
   return execFileSync('git', args, {encoding:'utf8'});
 }
 
-function annotation(version) {
+function annotation(version, allowLightweight) {
   const format = '%(objectname)%00%(objecttype)%00%(tag)%00%(*objectname)%00%(contents:signature)%00%(contents)';
   const [object, type, name, commit, signature, text, ...extra] =
     git('for-each-ref', '--format=' + format, 'refs/tags/' + version).split('\0');
-  if (type !== 'tag' || name !== version || extra.length ||
-      commit !== git('rev-parse', 'HEAD').trim()) {
+  const head = git('rev-parse', 'HEAD').trim();
+  if (type === 'commit' && allowLightweight && object === head && !extra.length) {
+    const notes = git('log', '-1', '--format=%B', 'HEAD').replace(/\r\n/g, '\n').trim() || 'Release ' + version;
+    return {object, notes};
+  }
+  if (type !== 'tag' || name !== version || extra.length || commit !== head) {
     throw Error('Expected an annotated tag pointing directly to the checked-out commit');
   }
   // Keep the subject and Markdown body, but never include a tag signature.
@@ -28,7 +32,18 @@ function replaceOnce(text, pattern, value) {
 }
 
 function prepare() {
-  const {GITHUB_EVENT_NAME:event, GITHUB_REF_NAME:ref, MANUAL_VERSION, GITHUB_OUTPUT} = process.env;
+  const {
+    GITHUB_EVENT_NAME:event,
+    GITHUB_REF_NAME:ref,
+    MANUAL_VERSION,
+    GITHUB_OUTPUT,
+    ALLOW_BRANCH_RELEASE,
+    ALLOW_LIGHTWEIGHT_TAG,
+    PUBLISH_RELEASE,
+  } = process.env;
+  const allowBranch = ALLOW_BRANCH_RELEASE === 'true';
+  const allowLightweight = ALLOW_LIGHTWEIGHT_TAG === 'true';
+  const publishRelease = PUBLISH_RELEASE === 'true';
   if (!GITHUB_OUTPUT || !['push','workflow_dispatch'].includes(event)) throw Error('Expected release workflow');
   const version = event === 'push' ? ref : MANUAL_VERSION;
   // Cargo accepts SemVer. Each numeric Windows version component is a WORD.
@@ -37,12 +52,17 @@ function prepare() {
       match[4]?.split('.').some(id => /^0\d+$/.test(id))) {
     throw Error('Expected vMAJOR.MINOR.PATCH with optional SemVer suffix and Windows version fields <= 65535');
   }
-  try {
-    git('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main');
-  } catch {
-    throw Error('Build releases only from commits on main');
+  if (!allowBranch) {
+    try {
+      git('merge-base', '--is-ancestor', 'HEAD', 'refs/remotes/origin/main');
+    } catch {
+      throw Error('Build releases only from commits on main');
+    }
   }
-  const tag = event === 'push' ? annotation(version) : null;
+  const tag = event === 'push' ? annotation(version, allowLightweight) : null;
+  const dispatchNotes = event === 'workflow_dispatch' && publishRelease
+    ? (git('log', '-1', '--format=%B', 'HEAD').replace(/\r\n/g, '\n').trim() || 'Release ' + version)
+    : null;
   const cargo = version.slice(1);
   const numeric = match.slice(1, 4).join(',') + ',0';
   // Match only the package's own entry. Validate all five files before writing.
@@ -66,6 +86,9 @@ function prepare() {
     fs.mkdirSync('dist', {recursive:true});
     fs.writeFileSync('dist/release-notes.md', tag.notes + '\n');
     fs.appendFileSync(GITHUB_OUTPUT, 'tag_object=' + tag.object + '\n');
+  } else if (dispatchNotes) {
+    fs.mkdirSync('dist', {recursive:true});
+    fs.writeFileSync('dist/release-notes.md', dispatchNotes + '\n');
   }
   fs.appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nstable=' + (!match[4] && !match[5]) + '\n');
 }

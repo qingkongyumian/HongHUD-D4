@@ -228,11 +228,17 @@ struct Line {
 enum ScanRequest {
     Prepare,
     Read(ScanJob, ScanTarget),
+    Page {
+        ticket: u64,
+        crop: RectI,
+        height: usize,
+        pixels: Vec<u8>,
+    },
 }
 
 // Share the model and cancellation protocol, never the matching rules.
 enum ScanTarget {
-    Equipment(Option<Vec<OcrLine>>),
+    Equipment(Option<Vec<OcrLine>>, bool),
     Rune(Arc<rune_item::Plan>),
     Talisman(Arc<crate::talisman::Plan>),
 }
@@ -330,6 +336,8 @@ pub struct AffixScanner {
     request: SyncSender<ScanRequest>,
     prepare_sent: bool,
     response: Receiver<ScanReply>,
+    gear_rx: Receiver<(usize, u64, crate::character_snapshot::EquippedItemSnapshot)>,
+    page_rx: Receiver<(u64, Result<Vec<String>, String>)>,
     wake: Receiver<()>,
     unavailable: Arc<OnceLock<AffixIssue>>,
     in_flight: Option<(usize, u64)>,
@@ -349,6 +357,10 @@ pub struct AffixScanner {
     trace: bool,
     scan_traces: VecDeque<serde_json::Value>,
     frame_timing: Option<AffixFrameTiming>,
+    recording_gear: bool,
+    last_equipped_sig: Option<u64>,
+    observed_gear_queue: VecDeque<crate::character_snapshot::EquippedItemSnapshot>,
+    page_in_flight: bool,
 }
 
 /// One immutable selection of the two tracks for the current tick. The borrow
@@ -365,6 +377,8 @@ impl AffixScanner {
         // stable comparison may queue behind it, on a later fresh frame.
         let (request, jobs) = mpsc::sync_channel::<ScanRequest>(2);
         let (results, response) = mpsc::channel();
+        let (gear_tx, gear_rx) = mpsc::channel();
+        let (page_tx, page_rx) = mpsc::channel();
         let (signal, wake) = mpsc::sync_channel(1);
         let unavailable = Arc::new(OnceLock::new());
         let worker_unavailable = Arc::clone(&unavailable);
@@ -379,6 +393,7 @@ impl AffixScanner {
                 let started = match &request {
                     ScanRequest::Prepare => trace.then(Instant::now),
                     ScanRequest::Read(job, _) => job.timing.as_ref().map(|_| Instant::now()),
+                    ScanRequest::Page { .. } => None,
                 };
                 let worker = match &mut engine {
                     Some(worker) => worker,
@@ -386,10 +401,22 @@ impl AffixScanner {
                         Ok(worker) => engine.insert(worker),
                         Err(_) => {
                             let _ = worker_unavailable.set(AffixIssue::OcrUnavailable);
+                            if let ScanRequest::Page { ticket, .. } = request {
+                                let _ = page_tx.send((ticket, Err("PP-OCRv6 模型启动失败".into())));
+                            }
                             break;
                         }
                     },
                 };
+                if let ScanRequest::Page { ticket, crop, height, pixels } = request {
+                    let result = worker
+                        .read_cancellable(crop, height, &pixels, false, false, &|| false)
+                        .map(|opt| opt.map_or_else(Vec::new, |r| r.lines.into_iter().map(|l| l.text).collect()))
+                        .map_err(|e| format!("页面识别失败：{e}"));
+                    let _ = page_tx.send((ticket, result));
+                    let _ = signal.try_send(());
+                    continue;
+                }
                 let ScanRequest::Read(job, mut target) = request else {
                     prewarm_ms = started.map(|at| at.elapsed().as_secs_f64() * 1000.0);
                     continue;
@@ -398,9 +425,9 @@ impl AffixScanner {
 
                 let mut worker_timing = None;
                 let mut fresh = None;
-                let reuse = match &mut target {
-                    ScanTarget::Equipment(lines) => lines.take(),
-                    _ => None,
+                let (reuse, capture_equipped) = match &mut target {
+                    ScanTarget::Equipment(lines, capture) => (lines.take(), *capture),
+                    _ => (None, false),
                 };
                 let reused = reuse.is_some();
                 let mut read_complete = None;
@@ -416,7 +443,7 @@ impl AffixScanner {
                         Ok(Some(OcrResponse { lines, timing: None }))
                     } else {
                         worker.read_cancellable(
-                            job.crop, job.height, &job.pixels, matches!(target, ScanTarget::Equipment(_)),
+                            job.crop, job.height, &job.pixels, matches!(target, ScanTarget::Equipment(_, _)),
                             job.timing.is_some(), &cancelled,
                         )
                     };
@@ -428,9 +455,27 @@ impl AffixScanner {
                             worker_timing = response.timing.take();
                         }
                         match &target {
-                            ScanTarget::Equipment(_) => {
+                            ScanTarget::Equipment(_, _) => {
                                 if !reused && job.card == 0 && job.height == 1440 {
                                     fresh = response.as_ref().map(|r| (job.crop, r.lines.clone()));
+                                }
+                                if capture_equipped {
+                                    if let Some(resp) = response.as_ref() {
+                                        let lines: Vec<Line> = resp.lines.iter().map(|row| Line {
+                                            number_x: row.text.contains(|c: char| c.is_ascii_digit())
+                                                .then_some(job.crop.x + row.x),
+                                            text: row.text.clone(),
+                                            rect: RectI {
+                                                x: job.crop.x + row.x,
+                                                y: job.crop.y + row.y,
+                                                w: row.w,
+                                                h: row.h,
+                                            },
+                                        }).collect();
+                                        if let Some(snapshot) = extract_equipped_snapshot(&lines, &job) {
+                                            let _ = gear_tx.send((job.card, job.generation, snapshot));
+                                        }
+                                    }
                                 }
                                 finish_scan(&job, response)
                             }
@@ -505,6 +550,8 @@ impl AffixScanner {
             prepare_sent: false,
             core: Vec::new(),
             response,
+            gear_rx,
+            page_rx,
             wake,
             unavailable,
             in_flight: None,
@@ -524,6 +571,82 @@ impl AffixScanner {
             trace,
             scan_traces: VecDeque::new(),
             frame_timing: None,
+            recording_gear: false,
+            last_equipped_sig: None,
+            observed_gear_queue: VecDeque::new(),
+            page_in_flight: false,
+        }
+    }
+
+    pub fn set_recording_gear(&mut self, enabled: bool) {
+        if self.recording_gear != enabled {
+            self.recording_gear = enabled;
+            self.last_equipped_sig = None;
+            if !enabled {
+                self.observed_gear_queue.clear();
+            }
+        }
+    }
+
+    pub fn take_observed_gear(&mut self) -> Option<crate::character_snapshot::EquippedItemSnapshot> {
+        while let Ok((card, generation, item)) = self.gear_rx.try_recv() {
+            if !self.recording_gear || generation != self.cards[card].generation {
+                continue;
+            }
+            let sig = equipped_signature(&item);
+            if self.last_equipped_sig != Some(sig) {
+                self.last_equipped_sig = Some(sig);
+                self.observed_gear_queue.push_back(item);
+            }
+        }
+        self.observed_gear_queue.pop_front()
+    }
+
+    pub fn submit_page_scan(&mut self, ticket: u64, frame: &[u8], size: (usize, usize)) -> bool {
+        if self.page_in_flight || self.unavailable.get().is_some() || size.0 == 0 || size.1 == 0 {
+            return false;
+        }
+        let crop_h = (size.1 * 84 / 100).max(1).min(size.1);
+        let dst_w = size.0.min(1600);
+        let dst_h = (crop_h * dst_w / size.0).max(1);
+        let mut pixels = vec![0u8; dst_w * dst_h * 4];
+        for dy in 0..dst_h {
+            let sy = dy * crop_h / dst_h;
+            let row_start = sy * size.0 * 4;
+            for dx in 0..dst_w {
+                let sx = dx * size.0 / dst_w;
+                let src = row_start + sx * 4;
+                let dst = (dy * dst_w + dx) * 4;
+                if src + 4 <= frame.len() {
+                    pixels[dst..dst + 4].copy_from_slice(&frame[src..src + 4]);
+                }
+            }
+        }
+        match self.request.try_send(ScanRequest::Page {
+            ticket,
+            crop: RectI { x: 0, y: 0, w: dst_w as i32, h: dst_h as i32 },
+            height: dst_h,
+            pixels,
+        }) {
+            Ok(()) => {
+                self.page_in_flight = true;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn poll_page_scan(&mut self) -> Option<(u64, Result<Vec<String>, String>)> {
+        match self.page_rx.try_recv() {
+            Ok(reply) => {
+                self.page_in_flight = false;
+                Some(reply)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.page_in_flight = false;
+                None
+            }
         }
     }
 
@@ -775,7 +898,7 @@ impl AffixScanner {
         trace_hover: Option<Instant>,
         wheel: Option<&Arc<crate::talisman::Plan>>,
     ) -> bool {
-        if (targets.is_empty() && wheel.is_none()) || self.unavailable.get().is_some() {
+        if (!self.recording_gear && targets.is_empty() && wheel.is_none()) || self.unavailable.get().is_some() {
             return self.clear();
         }
         // The scene router only enters this path on confirmed equipment
@@ -887,13 +1010,17 @@ impl AffixScanner {
             return changed;
         };
         let crop = self.focus.crop(card.bounds, size.1);
+        let capture_equipped = self.recording_gear
+            && wheel.is_none()
+            && matches!(self.focus, rune_item::Focus::Equipment)
+            && (card_index == 1 || (card_index == 0 && self.locator.lone_equipped_banner()));
         let mut target = if let Some(plan) = wheel {
             ScanTarget::Talisman(Arc::clone(plan))
         } else if matches!(self.focus, rune_item::Focus::Cell { .. }) {
             let Some(plan) = &self.runes else { return changed };
             ScanTarget::Rune(Arc::clone(plan))
         } else {
-            ScanTarget::Equipment(None)
+            ScanTarget::Equipment(None, capture_equipped)
         };
         let copy_started = self.trace.then(Instant::now);
         let (width, height) = size;
@@ -904,7 +1031,7 @@ impl AffixScanner {
             let start = (y * width + crop.x as usize) * 4;
             pixels.extend_from_slice(&frame[start..start + crop.w as usize * 4]);
         }
-        if let ScanTarget::Equipment(lines) = &mut target {
+        if let ScanTarget::Equipment(lines, _) = &mut target {
             if equipment_tab && card_index == 0 && size == (2560, 1440)
                 && card.attempts == 0 && card.sample.white == 4
             {
@@ -927,8 +1054,8 @@ impl AffixScanner {
             crop,
             height,
             pixels,
-            core: if matches!(target, ScanTarget::Equipment(_)) { self.core.clone() } else { Vec::new() },
-            targets: if matches!(target, ScanTarget::Equipment(_)) { targets.to_vec() } else { Vec::new() },
+            core: if matches!(target, ScanTarget::Equipment(_, _)) { self.core.clone() } else { Vec::new() },
+            targets: if matches!(target, ScanTarget::Equipment(_, _)) { targets.to_vec() } else { Vec::new() },
             vocabulary: self.vocabulary.clone(),
             timing: copy_started.map(|started| ScanDispatch {
                 scan: self.scans_started + 1,
@@ -963,6 +1090,7 @@ impl AffixScanner {
                 }
             }
             Err(mpsc::TrySendError::Full(ScanRequest::Read(job, _))) => self.crop_buffer = job.pixels,
+            Err(mpsc::TrySendError::Full(ScanRequest::Page { .. })) => {}
             Err(mpsc::TrySendError::Full(ScanRequest::Prepare)) => unreachable!(),
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 let _ = self.unavailable.set(AffixIssue::OcrUnavailable);
@@ -1609,6 +1737,221 @@ fn finish_scan(job: &ScanJob, response: Option<OcrResponse>) -> ScanOutcome {
     let mut stamp = TextStamp::new(job, header, &lines, change_bottom);
     stamp.include_gem_icons(job, &views, &lines);
     Ok(Some(ScanResult { stamp, views, issue }))
+}
+
+fn equipped_signature(item: &crate::character_snapshot::EquippedItemSnapshot) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    item.slot_key.hash(&mut hasher);
+    item.name.hash(&mut hasher);
+    item.rarity.hash(&mut hasher);
+    item.item_power.hash(&mut hasher);
+    item.quality.hash(&mut hasher);
+    item.is_partial.hash(&mut hasher);
+    for a in &item.affixes {
+        a.name.hash(&mut hasher);
+        a.value_text.hash(&mut hasher);
+        a.is_greater.hash(&mut hasher);
+        a.is_tempered.hash(&mut hasher);
+    }
+    for e in &item.aspect_or_effect {
+        e.hash(&mut hasher);
+    }
+    for s in &item.sockets {
+        s.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn extract_leading_value(raw: &str) -> String {
+    let trimmed = raw.trim_start_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '+' | 'x' | 'X' | '×'));
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        if idx == 0 && matches!(ch, '+' | '-' | 'x' | 'X' | '×') {
+            end = idx + ch.len_utf8();
+        } else if ch.is_ascii_digit() || matches!(ch, '.' | ',' | '%' | '％') {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    trimmed[..end].trim().to_owned()
+}
+
+fn extract_equipped_snapshot(
+    lines: &[Line],
+    job: &ScanJob,
+) -> Option<crate::character_snapshot::EquippedItemSnapshot> {
+    use crate::character_snapshot::{canonical_slot_key, now_unix_ms, EquippedItemSnapshot, SnapshotAffix};
+    let scale = job.height as f32 / 1152.0;
+    let scaled = |n: f32| (n * scale).round() as i32;
+    let (power, kind) = lines
+        .iter()
+        .filter(|power| {
+            let text = letters(&power.text);
+            (text.contains("物品强度") || text.contains("物品度")) && power.number_x.is_some()
+        })
+        .find_map(|power| {
+            let kind = lines.iter().rev().find(|line| {
+                let delta = power.rect.y - line.rect.y;
+                let text = letters(&line.text);
+                let max_inset = if weapon_slot(&text).is_some() { 38.0 } else { 18.0 };
+                delta > 0
+                    && delta < scaled(37.0)
+                    && (power.rect.x - line.rect.x).abs() < scaled(max_inset)
+                    && ["先祖", "传奇", "暗金", "神话", "稀有", "魔法", "普通"]
+                        .iter()
+                        .any(|rarity| text.contains(rarity))
+            })?;
+            Some((power, kind))
+        })?;
+
+    let header = RectI {
+        x: power.rect.x,
+        y: kind.rect.y,
+        w: scaled(130.0),
+        h: (power.rect.y + power.rect.h) - kind.rect.y,
+    };
+    let title = lines.iter().rev().find(|line| {
+        let delta = kind.rect.y - line.rect.y;
+        delta > 0
+            && delta < scaled(88.0)
+            && (line.rect.x - power.rect.x).abs() < scaled(48.0)
+            && line.text.chars().any(char::is_alphabetic)
+    })?;
+
+    let kind_text = letters(kind.text.split(['(', '（', '[', '［', '【']).next().unwrap_or_default());
+    let title_text = title.text.replace(' ', "");
+    let weapon_tag = weapon_slot(&kind_text).map(|slot| match slot {
+        WeaponSlot::OffHand => "副手",
+        WeaponSlot::TwoHandedBlunt => "双手钝击",
+        WeaponSlot::TwoHandedBlade => "双手劈砍",
+        WeaponSlot::TwoHandedStaff => "双手武器",
+        WeaponSlot::Ranged => "远程武器",
+        WeaponSlot::OneHanded => "单手武器一",
+    });
+    let slot_key = canonical_slot_key(&kind_text, weapon_tag)
+        .or_else(|| canonical_slot_key(&letters(&title_text), None))?;
+
+    let is_mythic = kind_text.contains("神话");
+    let is_unique = kind_text.contains("暗金");
+    let rarity = if is_mythic {
+        "神话暗金"
+    } else if kind_text.contains("先祖暗金") {
+        "先祖暗金"
+    } else if is_unique {
+        "暗金"
+    } else if kind_text.contains("先祖传奇") {
+        "先祖传奇"
+    } else if kind_text.contains("传奇") {
+        "传奇"
+    } else if kind_text.contains("稀有") {
+        "稀有"
+    } else if kind_text.contains("魔法") {
+        "魔法"
+    } else {
+        "普通"
+    };
+
+    let obs = traits::read_header(header, lines, job.height);
+    let end = tooltip_end(lines, header, job.height);
+    let start = header.y + header.h;
+    let left = header.x;
+    let footer = end.unwrap_or(start + scaled(420.0));
+    let mut raw_lines = Vec::new();
+    let mut affixes = Vec::new();
+    let mut aspect_or_effect = Vec::new();
+    let mut sockets = Vec::new();
+    let mut in_effect = false;
+    let mut in_socket = false;
+
+    for line in lines {
+        if line.rect.y < title.rect.y || line.rect.y >= footer {
+            continue;
+        }
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if raw_lines.len() < 40 {
+            raw_lines.push(text.to_owned());
+        }
+        if line.rect.y < start || (line.rect.x - left).abs() > scaled(58.0) {
+            continue;
+        }
+        if rune_heading(text) || ["空插槽", "镶孔", "宝石", "符文"].iter().any(|m| text.starts_with(m)) {
+            in_socket = true;
+            in_effect = false;
+        } else if !in_socket && (letters(text).starts_with("已刻印") || has_aspect_star(line.rect, left, job)) {
+            in_effect = true;
+        }
+        if in_socket {
+            sockets.push(text.to_owned());
+            continue;
+        }
+        if in_effect {
+            aspect_or_effect.push(text.to_owned());
+            continue;
+        }
+        if ["已嬗变", "护甲值", "每秒伤害", "物品强度", "需要等级"].iter().any(|m| text == *m)
+            || text.ends_with("品质")
+        {
+            continue;
+        }
+        let val = extract_leading_value(text);
+        if val.is_empty() {
+            if text == "不可摧毁" {
+                affixes.push(SnapshotAffix {
+                    name: text.to_owned(),
+                    raw_text: text.to_owned(),
+                    value_text: String::new(),
+                    is_implicit: true,
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        let (is_greater, badge_tempered) = traits::badge_flags(job, left, line.rect);
+        let is_tempered = badge_tempered || text.contains("回火");
+        let resolved = job.vocabulary.resolve(text);
+        let (name, is_low_confidence) = match resolved {
+            Some(known) => (known.to_owned(), false),
+            None => {
+                let fallback = label(text);
+                if fallback.chars().count() < 2 {
+                    continue;
+                }
+                (fallback, true)
+            }
+        };
+        affixes.push(SnapshotAffix {
+            name,
+            raw_text: text.to_owned(),
+            value_text: val,
+            is_greater,
+            is_tempered,
+            is_implicit: false,
+            is_low_confidence,
+        });
+    }
+
+    Some(EquippedItemSnapshot {
+        slot_key,
+        item_type: kind_text,
+        rarity: rarity.to_owned(),
+        name: title_text,
+        item_power: read_item_power(&power.text),
+        quality: obs.quality,
+        is_unique,
+        is_mythic,
+        is_partial: end.is_none() || obs.uncertain_temper,
+        is_locked: false,
+        affixes,
+        aspect_or_effect,
+        sockets,
+        raw_lines,
+        captured_at_ms: now_unix_ms(),
+    })
 }
 
 pub(crate) fn tooltip_crop(width: usize, height: usize, cursor: (i32, i32)) -> Option<RectI> {

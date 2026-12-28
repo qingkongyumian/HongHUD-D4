@@ -14,7 +14,7 @@
   <button id="boss-btn" aria-haspopup="dialog" aria-controls="boss-dialog" title="查看世界 Boss 时间表和提醒设置">
     <img id="boss-icon" alt=""><span>世界 Boss <em>倒计时</em></span><strong id="boss-clock">--:--:--</strong>
   </button>
-  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
+  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><button class="secondary" id="advisor-btn" aria-haspopup="dialog" aria-controls="advisor-dialog"><span id="advisor-dot" class="record-dot" hidden></span>我的配装 · AI诊断</button><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
 </header>
 <div id="update-message" role="status" hidden></div>
 <div class="workspace">
@@ -140,6 +140,106 @@
     <p id="boss-error" role="alert" hidden>设置保存失败，已恢复原设置。</p>
     <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
+</dialog>
+<dialog id="advisor-dialog" class="surface" aria-labelledby="advisor-title">
+  <header class="advisor-head">
+    <div><h2 id="advisor-title">我的配装与 AI 诊断</h2><span id="advisor-rec-status" class="advisor-pill">未在录制</span></div>
+    <button type="button" class="quiet" id="advisor-close" aria-label="关闭">×</button>
+  </header>
+  <div class="advisor-toolbar">
+    <div class="advisor-profile-bar">
+      <select id="advisor-profile" aria-label="选择角色档案"></select>
+      <button type="button" class="quiet" id="advisor-new-profile">新建</button>
+      <button type="button" class="quiet" id="advisor-rename-profile">重命名</button>
+      <button type="button" class="quiet" id="advisor-delete-profile">删除</button>
+    </div>
+    <div class="advisor-capture-bar">
+      <button type="button" class="secondary" id="advisor-record-gear" aria-pressed="false">录制已穿装备</button>
+      <button type="button" class="secondary" id="advisor-scan-pages" aria-pressed="false">自动采集角色页 · 60秒</button>
+      <button type="button" class="quiet" id="advisor-scan-once">立即扫当前页</button>
+      <button type="button" class="quiet" id="advisor-clear-profile">清空角色</button>
+    </div>
+  </div>
+  <p id="advisor-toast" class="advisor-toast" role="status" hidden></p>
+  <div class="advisor-layout">
+    <section class="advisor-pane" aria-label="当前实穿与页面采集">
+      <div class="advisor-subtabs" id="advisor-subtabs" role="tablist">
+        <button type="button" data-kind="gear" aria-selected="true">实穿装备</button>
+        <button type="button" data-kind="charms" aria-selected="false">护身符</button>
+        <button type="button" data-kind="skills" aria-selected="false">技能</button>
+        <button type="button" data-kind="paragon" aria-selected="false">巅峰与雕文</button>
+        <button type="button" data-kind="warplan" aria-selected="false">战争计划</button>
+        <button type="button" data-kind="mercenary" aria-selected="false">佣兵与职业</button>
+        <button type="button" data-kind="notes" aria-selected="false">现状补充</button>
+      </div>
+      <div id="advisor-gear-pane">
+        <div class="advisor-gear-actions">
+          <button type="button" class="quiet" id="advisor-swap-rings">互换左右戒指</button>
+          <button type="button" class="quiet" id="advisor-add-slot">手动添加/编辑部位</button>
+        </div>
+        <div id="advisor-slots" class="advisor-slots"></div>
+        <div id="advisor-slot-editor" class="advisor-editor" hidden>
+          <div class="advisor-editor-grid">
+            <label>部位<select id="edit-slot-key"></select></label>
+            <label>品质<select id="edit-slot-rarity"><option>神话暗金</option><option>先祖暗金</option><option>暗金</option><option>先祖传奇</option><option>传奇</option><option>稀有</option><option>魔法</option><option>普通</option></select></label>
+            <label>装备/威能名<input id="edit-slot-name" type="text" placeholder="例如：主宰头"></label>
+            <label>物品强度<input id="edit-slot-power" type="number" min="0" max="2000" placeholder="900"></label>
+          </div>
+          <label class="check-option"><input id="edit-slot-locked" type="checkbox">锁定该部位（防止录制覆盖）</label>
+          <label>词缀列表（每行一条，格式：词缀名 数值）<textarea id="edit-slot-affixes" rows="4" placeholder="生命上限 +1200&#10;冷却时间缩减 +8.0%"></textarea></label>
+          <label>威能/暗金效果（可选）<textarea id="edit-slot-aspect" rows="2"></textarea></label>
+          <div class="advisor-editor-actions">
+            <button type="button" class="primary" id="edit-slot-save">保存部位</button>
+            <button type="button" class="quiet" id="edit-slot-delete">删除该部位</button>
+          </div>
+        </div>
+      </div>
+      <div id="advisor-section-pane" hidden>
+        <div id="advisor-draft-box" class="advisor-draft" hidden>
+          <div class="section-heading"><strong>待核对的 OCR 草稿</strong><div class="advisor-draft-actions"><button type="button" class="primary" id="advisor-confirm-draft">确认追加</button><button type="button" class="quiet" id="advisor-discard-draft">丢弃</button></div></div>
+          <textarea id="advisor-draft-text" rows="5" placeholder="核对并删掉无关文字后点击确认追加"></textarea>
+        </div>
+        <label id="advisor-section-label" for="advisor-section-text">已确认内容（离开输入框自动保存）</label>
+        <textarea id="advisor-section-text" rows="10" placeholder="可在此核对自动采集的内容，或手动补充当前配置。"></textarea>
+      </div>
+    </section>
+    <section class="advisor-pane" aria-label="一键发给 AI 诊断">
+      <div id="advisor-target-info" class="advisor-target">目标方案：未选择攻略</div>
+      <div class="advisor-controls">
+        <label>资料深度<select id="advisor-detail"><option value="summary">概览（省字数）</option><option value="comparison" selected>对照（推荐）</option><option value="evidence">证据（含 OCR 原文）</option></select></label>
+        <label>聚焦范围<select id="advisor-focus"><option value="full" selected>完整配装</option><option value="slot">仅指定部位</option><option value="warplan">仅战争计划</option></select></label>
+        <label id="advisor-focus-slot-wrap" hidden>目标部位<select id="advisor-focus-slot"></select></label>
+      </div>
+      <label for="advisor-question">本次提问（可选）</label>
+      <textarea id="advisor-question" rows="2" placeholder="例如：现在深坑 90 层输出不够，接下来优先换哪件装备、战争计划怎么点？"></textarea>
+      <div class="advisor-actions">
+        <button type="button" class="primary" id="advisor-copy">复制诊断包</button>
+        <button type="button" class="secondary" id="advisor-chatgpt">复制并打开 ChatGPT</button>
+        <button type="button" class="quiet" id="advisor-deepseek">DeepSeek</button>
+        <button type="button" class="quiet" id="advisor-gemini">Gemini</button>
+        <button type="button" class="secondary" id="advisor-codex">本机 Codex 诊断</button>
+        <button type="button" class="secondary" id="advisor-api">API 直连诊断</button>
+        <button type="button" class="quiet" id="advisor-cancel" hidden>取消</button>
+      </div>
+      <details id="advisor-api-box" class="advisor-api-box">
+        <summary>API 直连配置（OpenAI / DeepSeek / 兼容接口）</summary>
+        <div class="advisor-editor-grid">
+          <label>接口地址<input id="advisor-api-url" type="url" placeholder="https://api.openai.com/v1/chat/completions"></label>
+          <label>模型名<input id="advisor-api-model" type="text" placeholder="gpt-5.4"></label>
+        </div>
+        <label>API Key（仅存本机，留空保留已保存 Key）<input id="advisor-api-key" type="password" placeholder="sk-..."></label>
+        <div class="advisor-editor-actions"><span id="advisor-api-key-state" class="advisor-hint">未配置 Key</span><button type="button" class="secondary" id="advisor-save-api">保存配置</button></div>
+      </details>
+      <div class="advisor-output-bar">
+        <button type="button" class="quiet" id="advisor-view-answer" aria-pressed="true">诊断结果</button>
+        <button type="button" class="quiet" id="advisor-view-preview" aria-pressed="false">预览诊断包</button>
+        <button type="button" class="quiet" id="advisor-clear-history">清空对话</button>
+        <span id="advisor-status" class="advisor-hint" role="status"></span>
+      </div>
+      <pre id="advisor-output" class="advisor-output">点击「录制已穿装备」后切回游戏按 C 悬停装备，或直接点击「预览诊断包 / 复制诊断包」。</pre>
+      <div id="advisor-sources" class="advisor-sources" hidden></div>
+    </section>
+  </div>
 </dialog>
 <dialog id="settings" class="surface" aria-labelledby="settings-title">
   <form method="dialog">
