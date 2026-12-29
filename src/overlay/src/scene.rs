@@ -1,3 +1,5 @@
+mod input;
+pub(crate) use input::PanelInput;
 use crate::character_class::ClassFrame;
 use crate::matcher::ViewKind;
 use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
@@ -6,6 +8,7 @@ use crate::paragon::{CharacterTab, Field, Frame, ParagonGuide};
 pub(crate) enum Scene {
     Equipment,
     Expertise,
+    Mechanic(crate::character_class::CharacterClass),
     SoulShards,
     Mercenary,
     Talisman,
@@ -14,6 +17,8 @@ pub(crate) enum Scene {
     SkillTree(ViewKind),
     Paragon(Field),
     Idle,
+    WorldMap,
+    GameplayHud,
     CharacterSelection,
     Disconnected,
     Temper,
@@ -42,7 +47,7 @@ type Signal = fn(ClassFrame<'_>) -> bool;
 struct Rule {
     any: &'static [Signal],
     exclude: &'static [Signal],
-    detect: fn(&Frame<'_>) -> Option<Scene>,
+    detect: fn(&Frame<'_>, ClassFrame<'_>) -> Option<Scene>,
 }
 
 impl Rule {
@@ -50,7 +55,7 @@ impl Rule {
         if (self.any.is_empty() || self.any.iter().any(|signal| signal(class)))
             && !self.exclude.iter().any(|signal| signal(class))
         {
-            (self.detect)(frame)
+            (self.detect)(frame, class)
         } else {
             None
         }
@@ -61,40 +66,40 @@ impl Rule {
 // are ambiguous. Each tier can supersede weaker probes known to overlap its UI.
 const RULES: &[&[Rule]] = &[
     &[Rule {
-        any: &[|class| class.disconnected()],
-        exclude: &[],
-        detect: |_| Some(Scene::Disconnected),
-    }],
-    &[Rule {
         // This modal covers the blacksmith and can coexist with a visible
         // inventory column. Do not dispatch equipment OCR from the list.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::temper::page(frame).then_some(Scene::Temper),
+        detect: |frame, _| crate::temper::page(frame).then_some(Scene::Temper),
     }, Rule {
         any: &[],
         exclude: &[],
         // A tall weapon card covers the category emblems and part of the bar.
-        detect: |frame| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
+        detect: |frame, _| (crate::skill_progress::assignment::page(frame) || crate::arsenal::page(frame))
             .then_some(Scene::Assignment),
-    }, Rule {
-        any: &[|class| class.character_selection()],
+    }],
+    &[Rule {
+        any: &[|class| class.gpu.is_some_and(|gpu| gpu.world_map)],
         exclude: &[],
-        detect: |_| Some(Scene::CharacterSelection),
+        detect: |_, _| Some(Scene::WorldMap),
     }],
     &[Rule {
         // Equipment's edge probe also matches the vertical row decorations
         // on this page. The active tab and both text masks are specific.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::expertise::page(frame).then_some(Scene::Expertise),
+        detect: |frame, _| crate::expertise::page(frame).then_some(Scene::Expertise),
+    }, Rule {
+        any: &[],
+        exclude: &[],
+        detect: |_, class| crate::expertise::mechanics::page(class).map(Scene::Mechanic),
     }, Rule {
         // The active tab and the red background on the shards page can
         // also satisfy the weaker bag-category probe.
         // A visible shard tab alone suppresses OCR but cannot mark anything.
         any: &[],
         exclude: &[],
-        detect: |frame| {
+        detect: |frame, _| {
             use crate::expertise::soul_shards;
             soul_shards::tab(frame).then(|| {
                 if soul_shards::page(frame) { Scene::SoulShards } else { Scene::Unknown }
@@ -102,11 +107,11 @@ const RULES: &[&[Rule]] = &[
         },
     }, Rule {
         // A tooltip can cover the wheel but leave the tab selected.
-        // Never dispatch ordinary equipment OCR from the talisman bag.
+        // The tab alone cannot authorize any wheel-slot guidance.
         any: &[],
         exclude: &[],
-        detect: |frame| {
-            let selected = crate::talisman::tab(frame);
+        detect: |frame, class| {
+            let selected = crate::talisman::selected_tab(class.bag());
             if crate::talisman::page(frame, selected) { Some(Scene::Talisman) }
             else { selected.then_some(Scene::Unknown) }
         },
@@ -114,7 +119,7 @@ const RULES: &[&[Rule]] = &[
         // An unrecognised tab body must not fall through to gear-column OCR.
         any: &[],
         exclude: &[],
-        detect: |frame| crate::mercenary_panel::tab(frame).then(|| {
+        detect: |frame, _| crate::mercenary_panel::tab(frame).then(|| {
             if crate::mercenary_panel::page(frame) { Scene::Mercenary } else { Scene::Unknown }
         }),
     }],
@@ -127,56 +132,58 @@ const RULES: &[&[Rule]] = &[
             |class| class.gear_column_visible(),
         ],
         exclude: &[],
-        detect: |_| Some(Scene::Equipment),
+        detect: |_, _| Some(Scene::Equipment),
     }],
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| crate::warplan::page(frame).then_some(Scene::Warplan),
+        detect: |frame, _| crate::warplan::page(frame).then_some(Scene::Warplan),
     }],
     &[Rule {
         any: &[|class| class.activity_panel_visible()],
         exclude: &[],
-        detect: |_| Some(Scene::Idle),
-    }],
-    &[Rule {
-        any: &[|class| class.centered_hud_visible()],
-        exclude: &[|class| class.character_panel_visible()],
-        detect: |_| Some(Scene::Idle),
+        detect: |_, _| Some(Scene::Idle),
     }],
     // A board attachment dialog can cover the normal tab strip.
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| ParagonGuide::modal_field(frame).map(Scene::Paragon),
+        detect: |frame, _| ParagonGuide::modal_field(frame).map(Scene::Paragon),
     }],
     &[
         Rule {
             any: &[],
             exclude: &[],
-            detect: |frame| frame.tree_tab(true).map(Scene::from),
+            detect: |frame, _| frame.tree_tab(true).map(Scene::from),
         },
         Rule {
             any: &[],
             exclude: &[],
-            detect: |frame| frame.tree_tab(false).map(Scene::from),
+            detect: |frame, class| frame.tree_tab_at(false, class.prompts().tree).map(Scene::from),
         },
     ],
     &[Rule {
         any: &[],
         exclude: &[],
-        detect: |frame| frame.equipment_tab().map(Scene::from),
+        detect: |frame, class| frame.equipment_tab(class.prompts().nav).filter(|_| class.has_bag_art()).map(Scene::from),
     }],
     &[Rule {
-        // The left-aligned HUD can persist next to a panel, so check it
-        // after the tabs and require the panel close button to be absent.
-        any: &[|class| class.hud_center().is_some()],
+        // A panel can leave the bar and parchment visible behind it.
+        any: &[|class| class.gpu.is_some_and(|g| g.hud.is_some())],
         exclude: &[|class| class.character_panel_visible()],
-        detect: |_| Some(Scene::Idle),
+        detect: |_, _| Some(Scene::GameplayHud),
     }],
 ];
 
 pub(crate) fn classify(frame: &Frame<'_>, class: ClassFrame<'_>) -> Scene {
+    // Session exits must never compete with a panel or modal. A tied page
+    // falls back to Unknown, which can still authorize a verified chat card.
+    if class.disconnected() {
+        return Scene::Disconnected;
+    }
+    if class.character_selection() {
+        return Scene::CharacterSelection;
+    }
     for tier in RULES {
         let mut matches = tier.iter().filter_map(|rule| rule.evaluate(frame, class));
         if let Some(scene) = matches.next() {
@@ -197,11 +204,20 @@ pub(crate) enum EquipmentPanel {
     Inventory,
     Stash,
     Activity,
+    Paired,
     Unspecified,
 }
 
 impl EquipmentPanel {
     pub(crate) fn detect(class: ClassFrame<'_>) -> Self {
+        // Both panes can dim while the same central navigation is active.
+        // Do not alternate between activity and stash as the title fades.
+        use crate::capture::prompts::Strip;
+        match class.prompts().vendor {
+            Strip::Xbox(_) => return Self::Paired,
+            Strip::Uncertain => return Self::Unspecified,
+            Strip::Absent => {}
+        }
         if class.activity_panel_visible() {
             Self::Activity
         } else if class.equipment_visible() || class.socketables_visible() {
@@ -216,27 +232,67 @@ impl EquipmentPanel {
 
 #[derive(Default)]
 pub(crate) struct SceneTracker {
+    pub(crate) input: PanelInput,
+    pub(crate) gpu: Option<crate::capture::Evidence>,
     stable: Scene,
     pending: Option<Scene>,
+    // A motionless loading screen and the incomplete character list can both
+    // be Unknown for many captures. Neither is evidence of a new game session.
+    awaiting_game: bool,
     panel: Option<EquipmentPanel>,
+    category: Option<u8>,
+    source_left: Option<bool>,
 }
 
 impl SceneTracker {
-    // Only positive evidence of a different subpanel invalidates card
-    // identity. A tooltip can temporarily cover the tab or the sort button.
-    pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) {
-        if scene == Scene::Equipment {
-            let panel = class.map(EquipmentPanel::detect).unwrap_or(EquipmentPanel::Unspecified);
-            if panel != EquipmentPanel::Unspecified {
-                if self.panel.is_some_and(|old| old != panel) {
-                    *self = Self::default();
-                }
-                self.panel = Some(panel);
+    pub(crate) fn awaiting_game(&self) -> bool {
+        self.awaiting_game
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        // Losing the surface discards all votes, not a known session exit.
+        *self = Self { awaiting_game: self.awaiting_game, ..Self::default() };
+    }
+
+    // Return the revocation decision before any old job is polled. These
+    // remembered observations can invalidate an identity, never supply one.
+    pub(crate) fn observe_frame(&mut self, scene: Scene, class: Option<ClassFrame<'_>>) -> bool {
+        let previous = self.input;
+        self.input = if scene == Scene::Unknown && self.input.masks_mouse() {
+            // An obscured controller panel cannot revive the desktop cursor.
+            PanelInput::Uncertain
+        } else {
+            class.map_or(PanelInput::Outside, |c| PanelInput::detect(scene, c))
+        };
+        self.gpu = class.and_then(|c| c.gpu);
+        let mut changed = false;
+        if matches!(scene, Scene::Equipment | Scene::Talisman) {
+            let panel = class.map(EquipmentPanel::detect)
+                .filter(|&p| p != EquipmentPanel::Unspecified);
+            let tabs = class.and_then(ClassFrame::bag);
+            let category = tabs.and_then(|t| t.selected);
+            let source = class.filter(|c| c.prompts().vendor.center().is_some())
+                .and_then(ClassFrame::controller_card_source_left);
+            // Moving a white focus frame never changes any of these values.
+            // A covered strip cannot vote. If the strip itself remains visible
+            // but the selected plate is no longer unique, revoke the old one.
+            changed = self.panel.zip(panel).is_some_and(|(a, b)| a != b)
+                || (tabs.is_some() && self.category.is_some() && self.category != category)
+                || self.source_left.zip(source).is_some_and(|(a, b)| a != b);
+            if changed {
+                self.stable = Scene::Unknown;
+                self.pending = None;
             }
+            self.panel = panel.or(self.panel.filter(|_| !changed));
+            self.category = category.or(self.category.filter(|_| !changed));
+            self.source_left = source.or(self.source_left.filter(|_| !changed && self.input == previous));
         } else {
             self.panel = None;
+            self.category = None;
+            self.source_left = None;
         }
         self.observe(scene);
+        changed || self.input != previous
     }
 
     /// The historical stable page cannot authorize a job or its result on a
@@ -258,13 +314,20 @@ impl SceneTracker {
         if scene == self.stable {
             self.pending = None;
         } else if self.pending == Some(scene)
-            || scene == Scene::Idle || scene.ends_character()
+            || matches!(scene, Scene::Idle | Scene::GameplayHud) || scene.ends_character()
         {
             self.stable = scene;
             self.pending = None;
         } else {
             self.pending = Some(scene);
         }
+        if self.pending.is_none() && scene != Scene::Unknown {
+            self.awaiting_game = scene.ends_character();
+        }
+    }
+
+    pub(crate) fn observed(&self) -> Scene {
+        self.pending.unwrap_or(self.stable)
     }
 
     pub(crate) fn stable(&self) -> Scene {
@@ -293,6 +356,16 @@ mod tests {
         classify(&frame, ClassFrame::new(pixels, width, height).unwrap())
     }
 
+    #[test]
+    fn world_map_requires_gpu_evidence() {
+        let pixels = vec![0; WIDTH * HEIGHT * 4];
+        let frame = Frame { pixels: &pixels, width: WIDTH, height: HEIGHT };
+        let mut class = ClassFrame::new(&pixels, WIDTH, HEIGHT).unwrap();
+        assert_ne!(classify(&frame, class), Scene::WorldMap);
+        class.gpu = Some(crate::capture::Evidence { world_map: true, ..Default::default() });
+        assert_eq!(classify(&frame, class), Scene::WorldMap);
+    }
+
     fn paint(pixels: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3]) {
         let offset = (y * WIDTH + x) * 4;
         pixels[offset..offset + 4].copy_from_slice(&[b, g, r, 255]);
@@ -307,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_a_board_without_class_cues_keeps_the_confirmed_class() {
+    fn returning_to_a_board_without_class_cues_remembers_but_cannot_authorize() {
         use crate::character_class::{CharacterClass, ClassTracker};
         use std::time::{Duration, Instant};
         let mut pixels = image::open("../../test/fixtures/class/window-board.png")
@@ -330,12 +403,14 @@ mod tests {
         let mut cold = ClassTracker::default();
         for ms in [60000, 60120] {
             for t in [&mut tracker, &mut cold] {
-                t.update(frame, now + Duration::from_millis(ms), false);
-                t.remember_panel(scene);
+                t.observe_scene(frame, now + Duration::from_millis(ms), scene);
             }
         }
         assert_eq!(cold.confirmed(), None);
         assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian));
+        assert_eq!(tracker.trusted(), None);
+        assert!(tracker.suspended());
+        assert!(!cold.suspended());
     }
 
     #[test]
@@ -361,6 +436,15 @@ mod tests {
             ), "{name}: {scene:?}");
             let mut tracker = ClassTracker::default();
             let now = Instant::now();
+            if name == "board" {
+                let mut scenes = SceneTracker::default();
+                scenes.observe_frame(scene, Some(frame));
+                let board = Frame { pixels: &pixels, width: 2560, height: 1351 };
+                tracker.observe(&board, &scenes, true, true, now);
+                assert_eq!(tracker.trusted(), None);
+                assert_eq!(tracker.confirmation_delay(now), None);
+                continue;
+            }
             tracker.update(frame, now, false);
             tracker.update(frame, now + Duration::from_millis(110), false);
             assert_eq!(tracker.confirmed(), Some(CharacterClass::Barbarian), "{name}");
@@ -544,6 +628,23 @@ mod tests {
     }
 
     #[test]
+    fn centered_disconnect_modal_works_at_fractional_scales_and_ultrawide() {
+        let mut full = image::open("../../test/fixtures/realms/network-dialog.png").unwrap().into_rgba8();
+        for p in full.pixels_mut() { p.0.swap(0,2); }
+        for (w,h) in [(1024,576),(1280,720),(1600,900),(1920,1080),(2560,1351),(3440,1440),(3840,2160)] {
+            let mut scaled=crate::ui_layout::scaled_panel(&full, crate::ui_layout::Anchor::Center,w,h);
+            let read=|im:&image::RgbaImage| ClassFrame::new(im.as_raw(),w as usize,h as usize).unwrap().disconnected();
+            assert!(read(&scaled), "{w}x{h}");
+            for y in (h*708/1440)..(h*746/1440) {
+                for x in (w/2+h*94/1440)..(w/2+h*130/1440) {
+                    scaled.put_pixel(x,y,image::Rgba([36,36,36,255]));
+                }
+            }
+            assert!(!read(&scaled), "body covered at {w}x{h}");
+        }
+    }
+
+    #[test]
     fn character_selection_takes_priority_over_equipment() {
         let mut pixels = vec![0; WIDTH * HEIGHT * 4];
         for y in [741, 746, 751] {
@@ -562,6 +663,9 @@ mod tests {
                 paint(&mut pixels, (x + offset * spacing) as usize, y, RED);
             }
         }
+        // The old three red strips must not clear the active character.
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Equipment);
+        crate::character_class::draw_selection(&mut pixels, WIDTH, 0, true, None);
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
             Scene::CharacterSelection
@@ -569,12 +673,12 @@ mod tests {
     }
 
     #[test]
-    fn centered_hud_excludes_tabs_unless_the_character_panel_is_visible() {
+    fn a_red_patch_never_opens_skills_even_beside_a_close_button() {
         let mut pixels = vec![0; WIDTH * HEIGHT * 4];
         highlight_tab(&mut pixels, 1633, 116);
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::SkillTree(ViewKind::Panel)
+            Scene::Unknown
         );
 
         for x in 840..=1210 {
@@ -584,7 +688,7 @@ mod tests {
         for (x, y) in [(1396, 977), (1447, 998), (1446, 1116), (1396, 1137)] {
             paint(&mut pixels, x, y, [40, 53, 62]);
         }
-        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Idle);
+        assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
 
         paint(&mut pixels, 2027, 80, [180; 3]);
         for y in [70, 74, 90] {
@@ -594,7 +698,7 @@ mod tests {
         }
         assert_eq!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::SkillTree(ViewKind::Panel)
+            Scene::Unknown
         );
     }
 
@@ -606,10 +710,41 @@ mod tests {
         highlight_tab(&mut pixels, 1725, 116);
         assert!(matches!(
             classify_pixels(&pixels, WIDTH, HEIGHT),
-            Scene::Paragon(_)
+            Scene::Unknown
         ));
         highlight_tab(&mut pixels, 984, 46);
         assert_eq!(classify_pixels(&pixels, WIDTH, HEIGHT), Scene::Unknown);
+    }
+
+    #[test]
+    fn paired_tab_evidence_survives_resize_and_ultrawide_but_not_missing_ink() {
+        for (file,full,skills) in [("class/eternal-tree-start.png",false,true),
+            ("paragon/eternal-zoom.png",false,false),("paragon/root.jpg",true,false)] {
+            let input = image::open(std::path::Path::new("../../test/fixtures").join(file)).unwrap().into_rgba8();
+            let side = input.height() / 4;
+            let cx = if full {input.width()/2} else {input.width()-input.height()*32/100};
+            let cy = if full {input.height()/25} else {input.height()*101/1000};
+            let header = image::imageops::crop_imm(&input,cx-side/2,cy-side/8,side,side/4).to_image();
+            for (w,h) in [(1280,720),(1600,900),(1920,1080),(2560,1351),(3440,1440),(3840,2160)] {
+                let mut img = image::RgbaImage::new(w,h);
+                let mut scaled = image::imageops::resize(&header,h/4,h/16,image::imageops::FilterType::Triangle);
+                let x = if full {w/2} else {w-h*32/100};
+                let y = if full {h/25} else {h*101/1000};
+                let (left,top)=((x-h/8) as i64,(y-h/32) as i64);
+                for p in scaled.pixels_mut() {p.0.swap(0,2);}
+                image::imageops::replace(&mut img,&scaled,left,top);
+                let frame = Frame{pixels:img.as_raw(),width:w as _,height:h as _};
+                let found = frame.tree_tab(full);
+                assert!(matches!((skills,found),(true,Some(CharacterTab::Skills(_)))|(false,Some(CharacterTab::Paragon(_)))),
+                    "{file} {w}x{h}");
+                for p in scaled.pixels_mut() {
+                    if p[0].min(p[1])>112 { p.0.fill(0); }
+                }
+                image::imageops::replace(&mut img,&scaled,left,top);
+                let frame = Frame{pixels:img.as_raw(),width:w as _,height:h as _};
+                assert!(frame.tree_tab(full).is_none());
+            }
+        }
     }
 
     #[test]

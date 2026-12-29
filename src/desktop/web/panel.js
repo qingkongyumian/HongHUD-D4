@@ -1136,7 +1136,39 @@ function updateGuidance() {
   if (!next && category === 'warplan') next = '游戏左侧活动路线会变化。按右侧分支核对攻略，手柄移动后请露出多个节点。';
   setGuidance(next);
 }
+const heroRealms = {
+  Seasonal:'赛季', SeasonalHardcore:'赛季专家模式', SeasonalSoloSelfFound:'赛季独狼',
+  SeasonalSoloSelfFoundHardcore:'赛季专家模式独狼', Eternal:'永恒', EternalHardcore:'永恒专家模式'
+};
+function heroNotice(text) {
+  const notice = $('hero-notice');
+  notice.textContent = text;
+  notice.hidden = !text;
+  clearTimeout(heroNotice.timer);
+  heroNotice.timer = setTimeout(() => { notice.hidden = true; }, 4500);
+}
+function renderHero(s) {
+  const hero = s.hero || s.previous_hero;
+  const badge = $('selected-hero'), link = $('link-hero');
+  if (!badge || !link) return;
+  badge.hidden = link.hidden = true;
+  badge.textContent = '';
+  link.onclick = null;
+  if (!hero || !classes[hero.class] || !heroRealms[hero.realm]) return;
+  const prefix = s.previous_hero ? (hero.confirmed ? '上次确认' : '上次选中') : hero.confirmed ? '已确认' : '当前选中';
+  const parts = [prefix + ' ' + hero.name, classes[hero.class], heroRealms[hero.realm]];
+  if (hero.level != null) parts.push('等级 ' + hero.level);
+  if (hero.paragon != null) parts.push('巅峰 ' + hero.paragon);
+  badge.textContent = parts.join(' · ');
+  badge.hidden = false;
+  if (hero.confirmed && build?.class === hero.class && build.source?.issues?.length === 0) {
+    link.hidden = false;
+    link.title = '将当前攻略和方案关联到 ' + hero.name + '，下次进游戏核对职业后自动恢复';
+    link.onclick = () => send({linkHero:hero.visit, build_key:buildKey, variant:variantIndex});
+  }
+}
 function connecting() {
+  renderHero({});
   guidanceStatus = '配装已载入，正在连接识别引擎…';
   $('recover').hidden = true;
   $('visibility').textContent = '高亮状态待确认';
@@ -1148,17 +1180,19 @@ function connecting() {
 }
 function runtime(s) {
   if (!build) return;
+  renderHero(s);
   if (build.variants[s.variant] && variantIndex !== s.variant) selected(s.variant);
   $('recover').hidden = true;
   const unavailable = !s.visible && s.visibility_requested === true;
-  $('visibility').textContent = s.visible ? '高亮已开启' : unavailable ? '高亮暂不可用' : '高亮已隐藏';
+  const tooSmall = s.state === stateId.ResolutionTooLow;
+  $('visibility').textContent = tooSmall ? '识别已暂停' : s.visible ? '高亮已开启' : unavailable ? '高亮暂不可用' : '高亮已隐藏';
   $('highlight').dataset.on = String(s.visible === true);
   $('last-match').textContent = states[s.last_match]?.[1] || '等待首次游戏内识别';
   let [tone, label] = states[s.state] || ['neutral','等待识别游戏画面'];
   if (s.state === stateId.ClassMismatch) {
     tone = 'error';
     label = '职业不符 · 当前' + (classes[s.game_class] || '角色') + ' / 配装' + (classes[build.class] || build.class);
-  } else if (unavailable) {
+  } else if (unavailable && !tooSmall) {
     label = '当前方案没有可用指引，请切换方案';
   } else if (!s.visible && s.state === stateId.Idle) {
     label = '识别已暂停 · 按 F9 恢复';
@@ -1169,13 +1203,14 @@ function runtime(s) {
     label = s.error || s.affix_issue;
   }
   guidanceStatus = tone === 'error' || unavailable ? label : !s.visible ? '高亮已隐藏，按 F9 恢复。' : '';
-  if (s.state === stateId.WaitingParagonClass) guidanceStatus = label;
+  if (tooSmall || s.state === stateId.WaitingParagonClass) guidanceStatus = label;
   // The footer only adds the previous match when it says something new.
   $('history').hidden = !states[s.last_match] || states[s.last_match][1] === label;
   setEngine(tone,label);
   updateGuidance();
 }
 function stopped(reason) {
+  renderHero({});
   guidanceStatus = '识别引擎已停止。点击「重新启动」恢复游戏内高亮。';
   $('visibility').textContent = '高亮不可用';
   $('highlight').dataset.on = 'false';
@@ -2539,19 +2574,25 @@ if ($('nav-library')) $('nav-library').onclick = () => setAppView('library');
 if ($('nav-tools')) $('nav-tools').onclick = () => setAppView('tools');
 const detailsCheck = $('always-show-details');
 function gearHint() {
-  return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
+  return detailsCheck.checked ? '按住 Alt 查看另一枚戒指或双持武器，松开恢复。装备词条对照自动展开' : '按住 Alt 查看另一枚戒指或双持武器，松开恢复。F8 展开装备词条对照';
 }
 const diagnosticsCheck = $('diagnostics-enabled');
 const diagnosticsLimit = $('diagnostics-max-mb');
 const miniMapCheck = $('hellwyrm-minimap');
 const worldMapCheck = $('hellwyrm-world');
-const settingsInputs = [detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
-function diagnosticsSettings({enabled, maxMb, path, error, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
+const snapshotHotkey = $('snapshot-hotkey'), gameplayOnly = $('boss-gameplay-only');
+snapshotHotkey.onchange = () => saveSettings({snapshot_hotkey:Number(snapshotHotkey.value)});
+gameplayOnly.onchange = () => saveSettings({boss_gameplay_only:gameplayOnly.checked});
+$('open-scene-reports').onclick = () => send({open_scene_reports:true});
+const settingsInputs = [snapshotHotkey, gameplayOnly, detailsCheck, miniMapCheck, worldMapCheck, diagnosticsCheck, diagnosticsLimit];
+function diagnosticsSettings({enabled, maxMb, path, error, snapshotKey = 7, bossGameplayOnly = false, alwaysShowDetails = true, hellwyrmAvailable = false, hellwyrmMinimap = true, hellwyrmWorld = true}) {
   $('hellwyrm-options').disabled = !hellwyrmAvailable;
   $('hellwyrm-unavailable').hidden = hellwyrmAvailable;
   $('hellwyrm-help').hidden = !hellwyrmAvailable;
   miniMapCheck.checked = hellwyrmMinimap;
   worldMapCheck.checked = hellwyrmWorld;
+  snapshotHotkey.value = String(snapshotKey);
+  gameplayOnly.checked = bossGameplayOnly;
   detailsCheck.checked = alwaysShowDetails;
   if (category === 'gear') $('context-hint').textContent = !build || items('gear').length ? gearHint() : '';
   const feedback = $('settings-feedback');

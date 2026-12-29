@@ -2,11 +2,13 @@
 //! an effect, not the gem's name or grade. Never count this as an affix.
 use super::{letters, matches_slot, translated, weapon_type, BuildData, Line, RectI, ScanJob};
 use std::collections::HashMap;
+use super::gutter::{contains, Grid};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Icon {
     Ruby,
     Skull,
+    Emerald,
 }
 
 // Only compare literals. The game uses × where the catalog uses x. Never
@@ -46,6 +48,8 @@ impl BuildData {
                 Icon::Ruby
             } else if gem.key.starts_with("Item_Gem_Skull_") {
                 Icon::Skull
+            } else if gem.key.starts_with("Item_Gem_Emerald_") {
+                Icon::Emerald
             } else {
                 continue;
             };
@@ -66,6 +70,9 @@ impl BuildData {
 #[derive(Default)]
 pub(super) struct Observed {
     pub start: Option<i32>,
+    // Keep the measured evidence for cache validation even if its effect
+    // could not be resolved. A rim alone still bounds the affix list.
+    pub rims: Vec<(usize, RectI)>,
     kind: String,
     entries: Vec<(usize, Icon, String)>,
 }
@@ -153,18 +160,17 @@ pub(super) fn empty_rows(
     header: RectI,
     end: i32,
     slot: &str,
-) -> Vec<usize> {
+) -> Vec<(usize, RectI)> {
     let mut rows = Vec::new();
-    if job.height != 1440
-        || job.crop.w <= 0
-        || job.crop.h <= 0
-        || job.pixels.len() != job.crop.w as usize * job.crop.h as usize * 4
-        || !lines
-            .iter()
-            .any(|l| l.rect.y == end && l.text.trim() == "空插槽")
+    let Some(grid) = Grid::new(job) else {
+        return rows;
+    };
+    if !lines
+        .iter()
+        .any(|l| l.rect.y == end && l.text.trim() == "空插槽")
         || !lines.iter().any(|l| {
             l.rect.y == header.y
-                && (l.rect.x - header.x).abs() <= 48
+                && (l.rect.x - header.x).abs() <= grid.px(48)
                 && matches_slot(&letters(&l.text), slot)
         })
     {
@@ -179,22 +185,18 @@ pub(super) fn empty_rows(
         let r = line.rect;
         if r.y < header.y + header.h
             || (last.is_none() && r.y != end)
-            || !(27..=39).contains(&(r.x - header.x))
-            || !(76..=94).contains(&r.w)
-            || !(28..=40).contains(&r.h)
-            || r.x + r.w > job.crop.x + job.crop.w
-            || r.y < job.crop.y
-            || r.y + r.h > job.crop.y + job.crop.h
+            || !grid.within(r.x - header.x, 27, 39)
+            || !grid.within(r.w, 76, 94)
+            || !grid.within(r.h, 28, 40)
+            || !contains(job.crop, r)
         {
             return Vec::new();
         }
-        let Some((x, y, None)) = socket(job, header.x, r) else {
+        let Some((x, y, None)) = socket(job, header.x, line) else {
             return Vec::new();
         };
         if rows.len() == 2
-            || last.is_some_and(|(px, py): (i32, i32)| {
-                (x - px).abs() > 2 || !(37..=45).contains(&(y - py))
-            })
+            || last.is_some_and(|(px, py): (i32, i32)| !grid.next_socket(x - px, y - py))
         {
             return Vec::new();
         }
@@ -203,8 +205,9 @@ pub(super) fn empty_rows(
             &job.pixels[k..k + 3]
         };
         // A filled or obscured centre fails even with an old OCR label.
-        let dark = (y - 8..=y + 8)
-            .all(|yy| (x - 8..=x + 8).all(|xx| pixel(xx, yy).iter().all(|&v| v < 28)));
+        let d = grid.px(8);
+        let dark = (y - d..=y + d)
+            .all(|yy| (x - d..=x + d).all(|xx| pixel(xx, yy).iter().all(|&v| v < 28)));
         let label = (0..3).all(|n| {
             let mut grey = 0;
             for xx in r.x + n * r.w / 3..r.x + (n + 1) * r.w / 3 {
@@ -215,7 +218,7 @@ pub(super) fn empty_rows(
                         && p[2].abs_diff(p[1]) < 10
                     {
                         grey += 1;
-                        if grey >= 32 {
+                        if grey >= grid.area(32) {
                             return true;
                         }
                     }
@@ -227,7 +230,7 @@ pub(super) fn empty_rows(
             return Vec::new();
         }
         last = Some((x, y));
-        rows.push(i);
+        rows.push((i, rim_bounds(grid, x, y)));
     }
     rows
 }
@@ -245,50 +248,92 @@ impl GemTarget {
     }
 }
 
+#[cfg(test)]
+pub(super) fn probe(job: &ScanJob, left: i32, line: &Line) -> Option<(String, i32, i32)> {
+    let row = line.rect;
+    let grid = Grid::new(job)?;
+    if row.w < grid.px(60) || !grid.within(row.h, 19, 46) {
+        return None;
+    }
+    socket(job, left, line)
+        .map(|(x, y, icon)| (icon.map_or("Rim".to_string(), |i| format!("{i:?}")), x, y))
+}
+
+// Include the silver tips and the one-pixel phase search on both copper
+// edges. The same bounds guard reads and stamp the observed socket.
+fn rim_bounds(grid: Grid, x: i32, y: i32) -> RectI {
+    let left = x + grid.rim(-15) - 1;
+    let top = y + grid.rim(-16);
+    RectI {
+        x: left,
+        y: top,
+        w: x + grid.rim(14) + 2 - left,
+        h: y + grid.rim(15) + 1 - top,
+    }
+}
+
 // Search the gutter relative to the *current* OCR row, not screen coordinates.
 // The four metal tips distinguish the socket rim from a regular bullet, star,
-// blue tempering glyph or stray red text. Only the two measured native icons
+// blue tempering glyph or stray red text. Only measured native icon families
 // have a positive test for their interior. Other interiors stay unverified.
-fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Icon>)> {
+fn socket(job: &ScanJob, left: i32, row: &Line) -> Option<(i32, i32, Option<Icon>)> {
+    let line = row.rect;
+    let mut partial = None;
     let crop = job.crop;
+    let grid = Grid::new(job)?;
     let mid = line.y + line.h / 2;
-    for y in mid + 4..=mid + 12 {
-        for x in left + 8..=left + 20 {
-            if x - 15 < crop.x
-                || x + 15 > crop.x + crop.w
-                || y - 16 < crop.y
-                || y + 16 > crop.y + crop.h
-                || !((0..=26).contains(&(line.x - x))
-                    || (line.h >= 32 && (-26..0).contains(&(line.x - x))))
+    let mut best = None;
+    for y in mid + grid.px(4)..=mid + grid.px(12) {
+        for x in left + grid.px(8)..=left + grid.px(20) {
+            if !contains(crop, rim_bounds(grid, x, y))
+                || !grid.within(line.x - x, if line.h >= grid.px(32) { -26 } else { 0 }, 26)
             {
                 continue;
             }
-            let rgb = |dx: i32, dy: i32| {
+            let pixel = |dx: i32, dy: i32| {
                 let k = ((y + dy - crop.y) * crop.w + x + dx - crop.x) as usize * 4;
                 let p = &job.pixels[k..];
                 (p[2], p[1], p[0])
             };
-            // Large gems cover the inner arcs. Both silver ends and both
-            // copper edges with a dark outline must survive on the same ring.
-            let silver = [(-3, -16), (2, -16), (-3, 15), (2, 15)]
+            // A complete ring has silver tips and two copper edges on dark ink.
+            // A weak copper edge needs additional evidence below.
+            // Minimize displacement from the reference grid. A one-pixel
+            // horizontal phase change can move the copper edge outwards.
+            let silver = |dx, dy| {
+                let u = grid.rim(dx);
+                let v = grid.rim(dy);
+                [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .into_iter()
+                    .position(|(a, b)| {
+                        let (r, g, blue) = pixel(u - a * u.signum(), v - b * v.signum());
+                        blue >= if dy < 0 { 110 } else { 80 }
+                            && r.abs_diff(g) <= 12
+                            && g.abs_diff(blue) <= 12
+                    })
+            };
+            let copper = |dx| {
+                let u = grid.rim(dx);
+                let v = grid.rim(2);
+                [(0, 0), (-1, 0), (1, 0), (0, 1), (-1, 1), (1, 1)]
+                    .into_iter()
+                    .position(|(a, b)| {
+                        let (r, g, blue) = pixel(u + a, v - b);
+                        r >= 115
+                            && g >= 80
+                            && blue >= 58
+                            && r.saturating_sub(g) >= 24
+                            && g.saturating_sub(blue) >= 12
+                            && pixel(u + a, v - b + 1).0 < 18
+                    })
+            };
+            let Some(cost) = [(-3, -16), (2, -16), (-3, 15), (2, 15)]
                 .into_iter()
-                .all(|(dx, dy)| {
-                    let (r, g, b) = rgb(dx, dy);
-                    b >= if dy < 0 { 110 } else { 80 } && r.abs_diff(g) <= 12 && g.abs_diff(b) <= 12
-                });
-            if !silver
-                || ![-15, 14].into_iter().all(|dx| {
-                    let (r, g, b) = rgb(dx, 2);
-                    r >= 115
-                        && g >= 80
-                        && b >= 58
-                        && r.saturating_sub(g) >= 24
-                        && g.saturating_sub(b) >= 12
-                        && rgb(dx, 3).0 < 18
-                })
-            {
+                .map(|(dx, dy)| silver(dx, dy))
+                .sum::<Option<usize>>()
+            else {
                 continue;
-            }
+            };
+            let rgb = |dx, dy| pixel(grid.rim(dx), grid.rim(dy));
             let red = [-6, -3, 0, 3, 6]
                 .into_iter()
                 .filter(|&dx| {
@@ -296,6 +341,20 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                     r > 90 && r.saturating_sub(g.max(b)) > 45
                 })
                 .count();
+            let sides = [copper(-15), copper(14)];
+            let [Some(l), Some(r)] = sides else {
+                if best.is_none() && red >= 4 && row.number_x.is_some()
+                    && partial.is_none_or(|(c, _, _)| cost < c)
+                    && partial_ruby(job, grid, row, x, pixel)
+                {
+                    partial = Some((cost, x, y));
+                }
+                continue;
+            };
+            let cost = cost + l + r;
+            if best.is_some_and(|(c, _)| c <= cost) {
+                continue;
+            }
             let bone = [-6, -3, 0, 3, 6]
                 .into_iter()
                 .filter(|&dx| {
@@ -309,18 +368,118 @@ fn socket(job: &ScanJob, left: i32, line: RectI) -> Option<(i32, i32, Option<Ico
                 Some(Icon::Ruby)
             } else if bone && eyes && rgb(0, 0).1 >= 110 {
                 Some(Icon::Skull)
+            } else if row.number_x.is_some() {
+                // A sub-pixel phase change can move a narrow eye or facet
+                // off the centre sample. Require a complete rim, a visible
+                // effect row, and a unique match to the native interior.
+                facets::classify(grid, pixel)
             } else {
                 None
             };
-            return Some((x, y, icon));
+            if cost == 0 {
+                return Some((x, y, icon));
+            }
+            best = Some((cost, (x, y, icon)));
         }
     }
-    None
+    best.map(|(_, hit)| hit)
+        .or_else(|| partial.map(|(_, x, y)| (x, y, Some(Icon::Ruby))))
+        .or_else(|| silver_skull(job, grid, left, row))
+}
+
+mod facets;
+
+// A silver rim has no copper chroma. Require the two split metal sides,
+// opposed pairs of tips and a scaled client skull on a legible effect row.
+// The skull texture cannot establish the effect's value or grade.
+fn silver_skull(job: &ScanJob, grid: Grid, left: i32, row: &Line) -> Option<(i32, i32, Option<Icon>)> {
+    let raw = super::roll_text(&row.text);
+    let effect = raw.strip_prefix(['+', '×', 'x', 'X'])?;
+    if row.number_x.is_none() || !effect.trim_start().starts_with(|c: char| c.is_ascii_digit())
+        || !effect.chars().any(char::is_alphabetic) || effect.contains(['[', '［', '【', '(', '（'])
+    {
+        return None;
+    }
+    let crop = job.crop;
+    let mid = row.rect.y + row.rect.h / 2;
+    let mut best = None;
+    for x in left + grid.px(8)..=left + grid.px(20) {
+        if !grid.within(row.rect.x - x, if row.rect.h >= grid.px(32) { -26 } else { 0 }, 26) {
+            continue;
+        }
+        for y in mid + grid.px(4)..=mid + grid.px(12) {
+            if !contains(crop, rim_bounds(grid, x, y)) { continue; }
+            let pixel = |u: i32, v: i32| {
+                let i = ((y + v - crop.y) * crop.w + x + u - crop.x) as usize * 4;
+                let p = &job.pixels[i..];
+                (p[2], p[1], p[0])
+            };
+            let silver = |u, v| {
+                let (r, g, b) = pixel(u, v);
+                g >= 80 && r.abs_diff(g) <= 24 && g.abs_diff(b) <= 24
+            };
+            let split = |dx| {
+                let u = grid.rim(dx);
+                (u - 1..=u + 1).any(|i| {
+                    pixel(i, 0).1 < 48 && [-3, 2].into_iter().all(|dy| {
+                        let v = grid.rim(dy);
+                        (v - 1..=v + 1).any(|j| silver(i, j))
+                    })
+                })
+            };
+            if !split(-15) || !split(14) { continue; }
+            let tip = |dx, dy| {
+                let (u, v) = (grid.rim(dx), grid.rim(dy));
+                (u - 1..=u + 1).any(|i| silver(i, v) || silver(i, v - v.signum()))
+            };
+            if ![-3, 2].into_iter().all(|u| tip(u, -16) && tip(u, 15)) { continue; }
+            let score = facets::similarity(grid, Icon::Skull, pixel);
+            if score < 0.80 || best.is_some_and(|(old, _, _)| score <= old) { continue; }
+            let text = effect_rect(grid, x, row.rect);
+            if text.w >= grid.px(60) && visible(job, text) && facets::similarity(grid, Icon::Ruby, pixel) < 0.80 {
+                best = Some((score, x, y));
+            }
+        }
+    }
+    best.map(|(_, x, y)| (x, y, Some(Icon::Skull)))
+}
+
+fn partial_ruby(
+    job: &ScanJob,
+    grid: Grid,
+    row: &Line,
+    x: i32,
+    pixel: impl Fn(i32, i32) -> (u8, u8, u8),
+) -> bool {
+    // JPEG chroma bleed can erase the copper hue. At least one side still
+    // needs a bright edge over a dark outline, plus a red interior.
+    let outline = [-15, 14].into_iter().any(|dx| {
+        let u = grid.rim(dx);
+        let v = grid.rim(2);
+        (-1..=1).any(|a| pixel(u + a, v).1 >= 80 && pixel(u + a, v + 1).1 < 32)
+    });
+    let Some(effect) = row.text.trim().strip_prefix(['+', 'x', 'X', '×']) else {
+        return false;
+    };
+    let text = effect_rect(grid, x, row.rect);
+    outline && effect.trim_start().starts_with(|c: char| c.is_ascii_digit())
+        && effect.chars().any(char::is_alphabetic)
+        && !effect.contains(['[', '［', '【'])
+        && text.w >= grid.px(60) && visible(job, text)
+        && facets::similarity(grid, Icon::Ruby, pixel) >= 0.80
+}
+
+fn effect_rect(grid: Grid, x: i32, r: RectI) -> RectI {
+    let overlap = (x + grid.rim(14) + 1 - r.x).max(0);
+    RectI { x: r.x + overlap, w: r.w - overlap, ..r }
 }
 
 // Don't revive a stale OCR label under a pointer, a lost line or a red
 // change preview. Probe the actual text, excluding the icon in the gutter.
 fn visible(job: &ScanJob, r: RectI) -> bool {
+    let Some(grid) = Grid::new(job) else {
+        return false;
+    };
     let r = translated(r, (-job.crop.x, -job.crop.y));
     let w = job.crop.w as usize;
     if r.x < 0
@@ -336,12 +495,12 @@ fn visible(job: &ScanJob, r: RectI) -> bool {
     (0..6).all(|i| {
         let mut ink = 0;
         for x in (r.x + i * r.w / 6..r.x + (i + 1) * r.w / 6).step_by(2) {
-            for y in (r.y + 2..r.y + r.h - 2).step_by(2) {
+            for y in (r.y + grid.px(2)..r.y + r.h - grid.px(2)).step_by(2) {
                 let k = (y as usize * w + x as usize) * 4;
                 let p = &job.pixels[k..];
                 if p[0] >= 116 && p[1] >= 136 && p[2] >= 148 && p[2].abs_diff(p[0]) <= 65 {
                     ink += 1;
-                    if ink >= 4 {
+                    if ink >= grid.area(4) {
                         return true;
                     }
                 }
@@ -353,13 +512,9 @@ fn visible(job: &ScanJob, r: RectI) -> bool {
 
 pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<i32>) -> Observed {
     let mut found = Observed::default();
-    if job.height != 1440
-        || job.crop.w <= 0
-        || job.crop.h <= 0
-        || job.pixels.len() != job.crop.w as usize * job.crop.h as usize * 4
-    {
+    let Some(grid) = Grid::new(job) else {
         return found;
-    }
+    };
     let mut previous = None;
     for (index, line) in lines.iter().enumerate() {
         let r = line.rect;
@@ -367,29 +522,29 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         // in the value box. Keep the normal inset for shorter text-only
         // boxes. Both shapes still need the same metal tips and outline.
         let inset = r.x - header.x;
-        let text_box = (8..=46).contains(&inset) && (19..=40).contains(&r.h);
-        let with_rim = (-10..=15).contains(&inset) && (32..=46).contains(&r.h);
+        let text_box = grid.within(inset, 8, 46) && grid.within(r.h, 19, 40);
+        let with_rim = grid.within(inset, -10, 15) && grid.within(r.h, 32, 46);
         if r.y < header.y + header.h
             || r.y + r.h > end.unwrap_or(job.crop.y + job.crop.h)
             || !(text_box || with_rim)
-            || r.w < 60
+            || r.w < grid.px(60)
+            || !contains(job.crop, r)
             || line.number_x.is_none()
         {
             continue;
         }
-        let Some((x, y, icon)) = socket(job, header.x, r) else {
+        let Some((x, y, icon)) = socket(job, header.x, line) else {
             continue;
         };
         // Stop ordinary affix/aspect matching even if the grade is unreadable.
         // Require the footer and one text box per distinct icon to compare.
         found.start.get_or_insert(r.y);
-        if previous.is_some_and(|(px, py): (i32, i32)| {
-            (x - px).abs() > 2 || !(37..=45).contains(&(y - py))
-        }) {
+        if previous.is_some_and(|(px, py): (i32, i32)| !grid.next_socket(x - px, y - py)) {
             found.entries.clear();
             break;
         }
         previous = Some((x, y));
+        found.rims.push((index, rim_bounds(grid, x, y)));
         let Some(icon) = icon.filter(|_| end.is_some()) else {
             continue;
         };
@@ -397,13 +552,8 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
         // text box. Only after all four rim tips and the interior
         // agree, exclude that ring from text-color and ink checks. Keep
         // the original OCR string, right edge, row identity and cache stamp.
-        let overlap = (x + 15 - r.x).max(0);
-        let text = RectI {
-            x: r.x + overlap,
-            w: r.w - overlap,
-            ..r
-        };
-        if text.w < 60 || !visible(job, text) {
+        let text = effect_rect(grid, x, r);
+        if text.w < grid.px(60) || !visible(job, text) {
             continue;
         }
         if found.entries.len() == 2 {
@@ -415,7 +565,7 @@ pub(super) fn inspect(job: &ScanJob, lines: &[Line], header: RectI, end: Option<
     if !found.entries.is_empty() {
         if let Some(kind) = lines
             .iter()
-            .find(|l| l.rect.y == header.y && (l.rect.x - header.x).abs() <= 48)
+            .find(|l| l.rect.y == header.y && (l.rect.x - header.x).abs() <= grid.px(48))
         {
             found.kind = letters(
                 kind.text
@@ -577,7 +727,7 @@ mod tests {
             line("空插槽", 1475, 781, 86, 33),
         ];
         let read = |j: &ScanJob, l: &[Line]| empty_rows(j, l, header, 739, "头盔");
-        assert_eq!(read(&job, &lines), [1, 2]);
+        assert_eq!(read(&job, &lines).iter().map(|r| r.0).collect::<Vec<_>>(), [1, 2]);
         assert!(empty_rows(&job, &lines, header, 739, "裤子").is_empty());
         assert!(empty_rows(&job, &lines, header, 706, "头盔").is_empty());
         lines.push(line("空插槽", 1475, 781, 86, 33));

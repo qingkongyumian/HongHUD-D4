@@ -3,7 +3,6 @@ use super::{Page, Plans, WorkMode};
 use crate::{
     character_class::CharacterClass, expertise, paragon::Frame, telemetry, warplan, BuildData,
 };
-use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) struct Change {
@@ -29,26 +28,33 @@ impl Page {
         index: usize,
         plans: &Plans,
         class: Option<CharacterClass>,
-        now: Instant,
+        scene: crate::scene::Scene,
+        gpu: Option<crate::capture::Evidence>,
+        branch: &mut super::schedule::BranchChange,
     ) -> Change {
         match self.mode {
             WorkMode::Expertise => {
                 let _probe = telemetry::span("expertise_probe");
-                Change::update(
-                    &mut self.expertise_view,
-                    expertise::read(frame, build, index, class),
-                    true,
-                )
+                let weapon = expertise::read(frame, build, index, class);
+                let other = plans.mechanics.visible(scene, class);
+                let redraw = (self.expertise_view, self.panels.mechanic) != (weapon, other);
+                (self.expertise_view, self.panels.mechanic) = (weapon, other);
+                Change {
+                    redraw,
+                    activity: redraw,
+                }
             }
             WorkMode::Warplan => {
-                let _probe = telemetry::span("warplan_probe");
-                let next = warplan::read(frame, build, &build.variants[index]);
-                if self.warplan_departure.as_ref().is_some_and(|(old, until)| {
-                    now < *until && (next.branch.is_none() || *old == next.branch)
-                }) {
+                // The timeout only filters accidental clicks. It cannot turn
+                // a cached pre-click page into evidence of the current branch.
+                if !branch.can_read() {
                     return Change::default();
                 }
-                self.warplan_departure = None;
+                let _probe = telemetry::span("warplan_probe");
+                let next = warplan::read(frame, build, &build.variants[index]);
+                if !branch.accept(next.branch.as_deref()) {
+                    return Change::default();
+                }
                 let redraw = self
                     .warplan_view
                     .as_ref()
@@ -63,9 +69,9 @@ impl Page {
             }
             WorkMode::Assignment => {
                 let _probe = telemetry::span("assignment_probe");
-                let views =
-                    self.assignment_reader
-                        .views(frame, build, index, class.map(|c| c.id()));
+                let views = self.assignment_reader.views(
+                    frame, build, index, class.map(|c| c.id()), gpu.and_then(|g| g.bar_pose),
+                );
                 let redraw = (self.panels.assignment, self.panels.arsenal) != views;
                 (self.panels.assignment, self.panels.arsenal) = views;
                 Change {
@@ -77,7 +83,7 @@ impl Page {
                 let _probe = telemetry::span("talisman_probe");
                 Change::update(
                     &mut self.panels.talisman,
-                    plans.talisman.as_ref().and_then(|p| p.read(frame)),
+                    plans.talisman.as_ref().and_then(|p| p.read_with_evidence(frame, gpu)),
                     false,
                 )
             }
@@ -100,9 +106,12 @@ impl Page {
             WorkMode::Temper => {
                 Change::update(&mut self.panels.temper, plans.recipes.read(frame), false)
             }
-            WorkMode::Idle | WorkMode::Equipment | WorkMode::SkillCandidate | WorkMode::Paragon => {
-                Change::default()
-            }
+            WorkMode::Equipment => Change::update(
+                &mut self.panels.runes,
+                plans.runes.as_ref().and_then(|p| p.read_with_evidence(frame, gpu)),
+                false,
+            ),
+            WorkMode::Idle | WorkMode::SkillCandidate | WorkMode::Paragon => Change::default(),
         }
     }
 }

@@ -2,10 +2,24 @@
 
 从仓库根目录运行。desktop 和 overlay 分别验证桌面与悬浮层，integration 验证跨端导入与工作区选择，performance 保存性能回放，Rust 模块单测跟随源码。普通贡献检查不依赖游戏客户端。
 
+游戏画面实验与回放先按[游戏画面证据规范](../docs/scene-detection.md#游戏画面证据规范)逐项核实来源。只选真实游戏截图或客户反馈图，缺少对应画面就记录待补。历史夹具、基线和测试脚本可能含改图、合成或模拟输入，不得直接整批用于画面验证。常规代码测试结果与实图验收分开报告。正式支持范围从游戏客户区高度 1080 像素起。低于此高度只检查暂停和恢复规则，不使用缩放画面验证。运行悬浮层测试前核对每个用例，不按模块批跑含改图的历史测试。
+
+界面检测方案按[游戏界面识别与定位规范](../docs/scene-detection.md#游戏界面识别与定位规范)在获准的管线上对照。正式分支用[同一套产品入口逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)，清单、原图、诊断、攻略和输出保存在本机，均不加入构建资源。两组使用相同原图，允许缩放模板。分别报告识别与误检、定位与绘制误差、GPU 耗时。缺少原图标注或实测计时时注明缺项。
+
 | 范围 | 入口与输入 |
 | --- | --- |
+| 巅峰盘盘名和朝向 | 在[真实原图逐帧回放](../docs/scene-detection.md#真实原图逐帧回放)的巅峰盘条目中设置 `check_paragon` 为真，并将 `D4_REAL_PARAGON_GUIDE` 指向本机经核对的同职业攻略选择文件。可选 `D4_REAL_PARAGON_INK` 指向已有的空输出目录，保存离屏绘制层。仅模拟已确认职业这一前置条件，不提供指针或操作。逐图核对盘名、方向、换盘提示、节点坐标和提示卡避让。切换攻略复跑时使用新的结果路径，不能把重复回放计为新增原图。 |
+| 04 单帧回放 | [real_frames::replay](../docs/scene-detection.md#真实原图逐帧回放) 逐张检查实测客户区、页面和局部输入证据。[slot_probe::compare](../docs/scene-input-review.md#复跑按需路径) 设置同修订 `D4_SLOT_GUIDE` 和 `D4_SLOT_PAINT=1` 可验证单帧读卡和离屏绘制。人工断言用 `expected`、`expect_panel` 和 `expect_icon`，过渡帧单列。均为显式运行的忽略测试 |
+| 04 原始顺序 | 在同轮 WGC 片段上用 `D4_REAL_SEQUENCE` 对照原始元数据与 `step`。对携带事件的连续采集先校验清单，再按[连续回放](../docs/scene-input-review.md#连续记录与提交时刻)运行 `slot_probe::demand`。`D4_SLOT_RESTART` 仅填写已确认断档后的首帧文件名，多个用逗号分隔 |
+| 08 页面与任务 | [判页与任务授权](../docs/scene-page-review.md)的纯逻辑测试见 `runtime::scenarios::`、`runtime::schedule::`、`runtime::display::`。独立原图可核对 `global_candidate`，原始连续片段的 `step` 可核对 `show`、`card_policy` 与 `can_craft`。仅有部分原帧且完整原清单仍在时，用 [check.cjs --segments 和 D4_SLOT_SEGMENTS](../docs/scene-live-capture.md#仅回放已核实的留存片段) 分段运行，不能把分段结果当成整轮通过 |
+| 游戏客户区连续采集 | [准备隔离副本与校验原帧](../docs/scene-live-capture.md)。`test/overlay/live-capture/Prepare-LiveCapture.ps1` 只构建测试副本，`check.cjs` 离线校验指定轮次。均不随常规测试启动游戏采集 |
+| Phase 4 背包与装备 | [专项复跑](../docs/scene-equipment-review.md#复跑方法)用 `check-inventory.cjs`、`check-slots.cjs` 和 `check-affixes.cjs` 校验原图与攻略摘要、单帧结果和离屏绘制。连续回放另用 `live-capture/check.cjs --replay` 核对新帧与轮询。原图、事件和选择文件只保存在本机。 |
+| Phase 5 性能 | 按[性能复跑方法](../docs/scene-performance-review.md#复跑方法)核对同帧复制、后台共享、技能偏移与 OCR 的实际工作量。`D4_REAL_WORKERS=1` 在已标注 `check_tree` 的原图上追加技能树和职业面板后台核对。定向运行已审核原图及忽略测试，保留同版波动和缺失证据。 |
+| Phase 6 护身符盘、技能与巅峰盘 | 见[专项复跑](../docs/scene-skills-review.md#复跑方法)。`check-phase6-panels.cjs` 核对七槽和绿勾、手柄焦点、侧栏及完整或部分遮挡的底栏。`check-skill-badges.cjs` 的 `--phase6` 与 `--phase6-second` 分别检查主回放和另一份攻略下的投入。`check-paragon-diff.cjs --phase6` 比对四组原图回放，逐项限定可转为未知的标记。部件纠错与页面实际发布分开核对。 |
+| 02 捕获中断 | 先执行 `git apply --check test/overlay/live-capture/hooks.patch`，再对照[只记录捕获事件](../docs/scene-live-capture.md#只记录捕获事件)。经同意取得的事件轮用 `node test/overlay/live-capture/check.cjs --capture $run` 检查，不能混用原图分段记录。 |
+| 03 技能徽章 | [标注](baselines/phase3-skill-badges.json)的每个技能 ID 对应显示值和是否蓝字。按摘要和客户区匹配原图，按原轮次分别绑定对应的真实攻略选择，启动带 `check_tree` 的[产品回放](../docs/scene-detection.md#真实原图逐帧回放)。用 `node test/overlay/check-skill-badges.cjs $historyManifest $historyResults $liveManifest $liveResults` 复核两组清单和输出。错误读数或已确认项退化报错，[仍未知项](../docs/scene-capture-review.md#缩放与徽章)单列，不能充当正确读数。 |
 | 攻略库拖拽 | 本机可用 playwright-core 和 Chromium 时，设置 `$env:D4_SHELF_DRAG='1'` 并执行 `node --test test/desktop/shelf_drag.test.cjs`。桌面端 Rust 单测另用独立进程验证重启后的顺序和收藏状态。 |
-| 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源和桌面端、编译悬浮层测试并执行 matcher，发布流程准备 DLL 后扩大覆盖 |
+| 自动化 | 下方 Node 和 Rust 命令。贡献 CI 校验资源、桌面端和经核对的悬浮层用例。发布时另用打包的 DLL 执行单帧 OCR，见[悬浮层发布检查](#悬浮层发布检查) |
 | 固定样例 | fixtures/ 保存识别截图与结构化输入。双端 Rust 单元测试也会编译引用这里的文件 |
 | 历史基线 | baselines/ 保存标注、轨迹与指标。08、09、11 等沿用历史任务或采样批次编号，不能作为当前游戏版本使用。用文件名在 docs 和 test 内检索采样条件 |
 | 离线回放 | node test/overlay/check-equipment-baseline.cjs、node test/overlay/check-warplan.cjs。独立 check 脚本的可选参数见相应文件头，部分需要外部记录 |
@@ -17,8 +31,21 @@ node --test $tests.FullName
 node scripts/assets/panel-assets.mjs --check
 ./test/integration/Test-ReleasePayload.ps1
 cargo test --locked --manifest-path src/desktop/Cargo.toml
-cargo test --locked --manifest-path src/overlay/Cargo.toml
+cargo test --locked --manifest-path src/overlay/Cargo.toml --no-run
+cargo test --locked --manifest-path src/overlay/Cargo.toml -- capture::tests:: tests::window_change_during_draw tests::failed_submission_stays desktop_session::tests:: runtime::page::invalidation runtime::schedule::
 ```
 
-悬浮层完整测试需按[发布流程](../.github/workflows/release.yml)准备 ONNX Runtime DLL。
-更新基线时保留旧批次，新增脱敏输入、人工标注和对应校验，记录游戏构建号、分辨率、采样步骤与误差。不要用待测输出自动覆盖期望结果。
+## 悬浮层发布检查
+
+从仓库根目录运行 `./test/overlay/Test-ReleaseChecks.ps1 -Contribution`。已有本次发行的轻量包暂存目录时，用 `-Stage $stage` 代替 `-Contribution`，同时比对打包的 OCR 字典、模型并加载包内 DLL。[发布流程](../.github/workflows/release.yml)在上传前执行这一步。
+
+[用例清单](overlay/release-cases.json)覆盖编译出的所有默认测试，每个完整名称只能出现一次。新增、删除、重命名或调整忽略状态时检查用例和它调用的辅助函数，更新清单。修改现有用例的输入来源或回放方式时也须重新核对分类。未分类或重复会使检查失败。
+
+- `logic` 检查状态机、数据、资源和绘制等代码行为，不用于统计真实画面的效果。
+- `originals` 使用[原图清单](overlay/release-originals.json)中的既有截图。编号对应原始批次的本机核对记录，客户区尺寸来自记录。战争计划图与来源 #258 的完整 RGB 像素逐点相同，来源 PNG 另有全不透明的 Alpha 通道。其余文件与来源的 SHA-256 一致。版本、窗口模式、DPI 和缩放未由清单核实，不作推断。
+- 发布时额外运行 `equipment_replay::both_25cq_screens_highlight_matching_affixes`。每张原图独立读一次，不补鼠标位置，不把同一静帧重复当成新帧。多项断言使用同一张原图只计一个来源。
+- 历史输入按主要问题单列。`constructed` 含合成或模拟的画面和控件，`edited` 含缩放、拼接、覆盖或改色，`unverified` 缺少可核实的完整原图或采集信息，`mixed` 含低于支持范围的输入或不同来源混用。原用例保留，不运行也不计通过。补齐证据后按[画面规范](../docs/scene-detection.md#游戏画面证据规范)复核，不能仅凭结果调整分类。
+
+[主线试构建记录](https://github.com/HongHUD/HongHUD-D4/actions/runs/52090966477)中的 11 项失败仍待复核。查看 Actions 摘要和逐项日志时，将这些历史缺口与当次实际执行结果分开。
+
+更新基线时保留旧批次，关联可追溯的原始输入、人工标注和校验记录。记录已知的游戏构建号、客户区、采样步骤与误差。脱敏副本仅供说明，不作测试输入。不要用待测输出自动覆盖期望结果。

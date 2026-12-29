@@ -41,6 +41,9 @@ macro_rules! status_enum {
             pub fn id(self) -> &'static str {
                 match self { $(Self::$state => $wire),* }
             }
+            pub(crate) fn label(self) -> &'static str {
+                match self { $(Self::$state => $label),* }
+            }
         }
 
         #[cfg(test)]
@@ -96,6 +99,10 @@ pub struct DesktopStatus {
     pub visible: bool,
     pub visibility_requested: bool,
     pub state: OverlayState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hero: Option<crate::hero_select::Details>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_hero: Option<crate::hero_select::Details>,
     pub game_class: Option<&'static str>,
     // Part of internal change detection even when class and state are
     // already None/Idle. There is no new desktop protocol state.
@@ -118,6 +125,11 @@ impl Snapshot {
         if current.reset_character {
             return Self { current, last_match: None, last_problem: None };
         }
+        if current.state == OverlayState::ResolutionTooLow {
+            // Keep the reason visible when the player tabs back to the panel.
+            let reason = current.state.label().to_owned();
+            return Self { current, last_match: None, last_problem: Some(reason) };
+        }
         // A background status may show where the player left off. On
         // return the same HWND need not belong to the same character.
         let previous = previous.filter(|old| current.state == OverlayState::WaitingGame
@@ -130,14 +142,20 @@ impl Snapshot {
                 | OverlayState::ParagonLocked | OverlayState::WarplanTargets | OverlayState::ExpertiseTarget | OverlayState::MercenaryTargets | OverlayState::TalismanTargets
                 | OverlayState::AssignmentTargets | OverlayState::ArsenalTarget | OverlayState::SoulShardTarget);
         let last_match = if recognized { Some(current.state) } else { previous.and_then(|s| s.last_match) };
-        let last_problem = if current.state == OverlayState::WaitingGame || !current.visible {
+        let last_problem = if current.state == OverlayState::WaitingGame {
             previous.and_then(|s| s.last_problem.clone())
+        } else if !current.visible && current.state != OverlayState::CaptureError {
+            // F9 hides guidance, but the foreground window still reports
+            // capture and resolution changes. Retire their reason on recovery.
+            previous.filter(|s| !matches!(s.current.state,
+                OverlayState::ResolutionTooLow | OverlayState::CaptureError))
+                .and_then(|s| s.last_problem.clone())
         } else {
             current.error.as_deref().or(current.affix_issue).or(match current.state {
-                OverlayState::CaptureError => Some("画面捕获失败，请检查游戏显示模式"),
+                OverlayState::CaptureError => Some(current.state.label()),
                 OverlayState::RenderError => Some("高亮提交失败，已隐藏旧标记"),
                 OverlayState::ClassMismatch => Some("游戏职业与配装不符，请切换角色或配装"),
-                OverlayState::WaitingParagonClass => Some("尚未确认职业，打开角色面板后再回到巅峰盘"),
+                OverlayState::WaitingParagonClass => Some(current.state.label()),
                 OverlayState::WaitingParagon => Some("巅峰盘定位中，可缩小视野露出盘边或接门"),
                 OverlayState::WaitingTree if current.game_class.is_none() =>
                     Some("尚未确认职业，打开角色面板后再回到技能树"),
@@ -372,7 +390,7 @@ mod tests {
 
     fn status(state: OverlayState) -> DesktopStatus {
         DesktopStatus { revision: 1, bd: "25BM".into(), variant: 1, visible: true, visibility_requested: true,
-            state, game_class: None, reset_character: false, error: None, affix_issue: None }
+            state, hero: None, previous_hero: None, game_class: None, reset_character: false, error: None, affix_issue: None }
     }
 
     #[test]
@@ -437,7 +455,7 @@ mod tests {
         session.next_poll = Instant::now();
         let mut recovered = session.poll().unwrap();
         assert!(!session.read_failed);
-        // Alt+2 selected the second variant without rewriting selection.json.
+        // The overlay selected the second variant without rewriting selection.json.
         assert!(!recovered.prepare_update(&first.build, &first.build_key, first.revision, 1).unwrap());
         assert_eq!(recovered.variant, 1);
         visibility.apply_selection(recovered.visible);
@@ -482,6 +500,48 @@ mod tests {
         update.build.source.as_mut().unwrap().channel = Some("B".into());
         assert!(update.prepare_update(&current, "a", 1, 1).unwrap());
         assert_eq!((update.variant, update.visible), (0, Some(false)));
+    }
+
+    #[test]
+    fn resolution_pause_discards_old_match_and_clears_on_recovery() {
+        let matched = Snapshot::next(status(OverlayState::Locked), None);
+        let paused = Snapshot::next(status(OverlayState::ResolutionTooLow), Some(&matched));
+        assert!(paused.last_match.is_none());
+        let background = Snapshot::next(status(OverlayState::WaitingGame), Some(&paused));
+        assert_eq!(background.last_problem.as_deref(), Some(OverlayState::ResolutionTooLow.label()));
+        let resumed = Snapshot::next(status(OverlayState::Idle), Some(&background));
+        assert!(resumed.last_problem.is_none() && resumed.last_match.is_none());
+    }
+
+    #[test]
+    fn capture_pause_history_follows_recovery_with_highlights_on_or_off() {
+        use OverlayState::{CaptureError, Idle, Locked, ResolutionTooLow, WaitingGame};
+        let configured = |state, switch: crate::runtime::Visibility| DesktopStatus {
+            visible: switch.enabled(), visibility_requested: switch.requested(), ..status(state)
+        };
+        let matched = Snapshot::next(status(Locked), None);
+        for state in [ResolutionTooLow, CaptureError] {
+            let history = (state == CaptureError).then_some(Locked);
+            for (start, toggle) in [(true, false), (false, false), (true, true), (false, true)] {
+                let mut switch = crate::runtime::Visibility::new(start);
+                let paused = Snapshot::next(configured(state, switch), Some(&matched));
+                assert_eq!(paused.last_problem.as_deref(), Some(state.label()));
+                if toggle { switch.toggle(); }
+                let paused = Snapshot::next(configured(state, switch), Some(&paused));
+                let away = Snapshot::next(configured(WaitingGame, switch), Some(&paused));
+                assert_eq!(away.last_problem.as_deref(), Some(state.label()));
+                assert_eq!(away.last_match, history);
+
+                // Recover without losing focus first, so the same revision and
+                // unknown class cannot conceal a stale reason on the next Alt-Tab.
+                let resumed = Snapshot::next(configured(Idle, switch), Some(&paused));
+                assert_eq!(resumed.current.visibility_requested, start != toggle);
+                assert_eq!(resumed.current.visible, start != toggle);
+                assert_eq!(resumed.last_match, history);
+                let away = Snapshot::next(configured(WaitingGame, switch), Some(&resumed));
+                assert!(away.last_problem.is_none());
+            }
+        }
     }
 
     #[test]

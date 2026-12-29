@@ -7,9 +7,12 @@ use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod evidence;
+pub(crate) use evidence::glyph_art;
 mod guide;
 pub use guide::ParagonGuide;
 mod labels;
+mod node_pattern;
 #[cfg(test)]
 mod platform_replay;
 
@@ -18,6 +21,14 @@ const GATE: u8 = 6;
 const SOCKET: u8 = 5;
 const START: u8 = 7;
 const SIDES: [[i32; 2]; 4] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+// Both rim classification and its background comparison need this margin.
+const RIM_REACH: f32 = 0.52;
+
+fn rim_covered(card: RectI, x: f32, y: f32, pitch: f32) -> bool {
+    let reach = pitch * RIM_REACH;
+    x + reach >= card.x as f32 && x - reach < (card.x + card.w) as f32
+        && y + reach >= card.y as f32 && y - reach < (card.y + card.h) as f32
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
@@ -26,13 +37,42 @@ pub enum MarkKind {
     Glyph,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GlyphSocket {
+    board: String,
+    cell: [u8; 2],
+}
+
+#[derive(Debug, PartialEq)]
 pub struct Mark {
     pub x: f32,
     pub y: f32,
     pub pitch: f32,
     pub kind: MarkKind,
     pub label: Option<String>,
+    pub active: Option<bool>,
+    socket: Option<GlyphSocket>,
+    pub glyph_matched: bool,
+}
+
+impl Mark {
+    pub(crate) fn stroke(&self) -> f32 {
+        (self.pitch * 0.044).clamp(1.4, 3.2)
+    }
+
+    pub(crate) fn radius(&self) -> f32 {
+        self.pitch * match self.kind {
+            MarkKind::Node => 0.30,
+            MarkKind::Glyph => 0.395,
+            MarkKind::Gate => 0.475,
+        }
+    }
+
+    fn ink_extent(&self) -> f32 {
+        // The miter at each corner of the gate extends past the line centre.
+        let edge = if self.kind == MarkKind::Gate { std::f32::consts::FRAC_1_SQRT_2 } else { 0.5 };
+        self.radius() + edge * self.stroke()
+    }
 }
 
 #[derive(Default, PartialEq)]
@@ -43,6 +83,7 @@ pub struct ParagonView {
     pub needs_class_confirmation: bool,
     pub instruction: Option<String>,
     pub controls: Vec<RectI>,
+    pub orientation_ok: Option<RectI>,
     // Keep the measured map fixed while the overlay catches up between captures.
     display_offset: (f32, f32),
     hover_rect: Option<RectI>,
@@ -52,6 +93,33 @@ pub struct ParagonView {
 }
 
 impl ParagonView {
+    #[cfg(test)]
+    pub(crate) fn hover_bounds(&self) -> Option<RectI> { self.hover_rect }
+
+    pub(crate) fn waiting_for_class(field: Field) -> Self {
+        Self { clip: field.clip, needs_class_confirmation: true, ..Self::default() }
+    }
+
+    // The tooltip is located after the board. Its edge can cover the outer
+    // samples even when the smaller route ring remains entirely visible.
+    fn mask_tooltip(&mut self, card: Option<RectI>) {
+        self.hover_rect = card;
+        let Some(card) = card else { return };
+        self.portals.retain(|gate| !gate.covered_by(card));
+        for mark in &mut self.marks {
+            // Sample coordinates precede the pixel-centre offset for drawing.
+            if rim_covered(card, mark.x - 0.5, mark.y - 0.5, mark.pitch) {
+                mark.active = None;
+                mark.glyph_matched = false;
+            }
+            if mark.kind == MarkKind::Gate && mark.label.is_some()
+                && !self.portals.iter().any(|p| p.x + 0.5 == mark.x && p.y + 0.5 == mark.y)
+            {
+                mark.label = None;
+            }
+        }
+    }
+
     pub fn visible_marks(
         &self,
         width: i32,
@@ -78,7 +146,7 @@ impl ParagonView {
         if let Some(card) = self.hover_rect {
             // Captions can move independently. Never discard a visible
             // gate or glyph because its old caption position is covered.
-            let radius = if mark.kind == MarkKind::Gate { mark.pitch * 0.5 + 1.0 } else { mark.pitch * 0.48 };
+            let radius = mark.ink_extent();
             if x + radius >= card.x as f32
                 && x - radius <= (card.x + card.w) as f32
                 && y + radius >= card.y as f32
@@ -98,6 +166,15 @@ struct Portal {
     x: f32,
     y: f32,
     pitch: f32,
+    facing: (f32, f32),
+}
+
+impl Portal {
+    fn covered_by(&self, card: RectI) -> bool {
+        // An exit also depends on the facing cell being visibly empty.
+        rim_covered(card, self.x, self.y, self.pitch)
+            || rim_covered(card, self.facing.0, self.facing.1, self.pitch)
+    }
 }
 
 pub struct Frame<'a> {
@@ -109,7 +186,7 @@ pub struct Frame<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub clip: RectI,
-    full: bool,
+    pub(crate) full: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -157,6 +234,7 @@ impl Alignment {
 
 #[derive(Clone, Copy)]
 struct Cell {
+    contrast: f32,
     presence: f32,
     blue: f32,
     gold: f32,
@@ -191,6 +269,16 @@ enum Gate {
     Unknown,
 }
 
+impl Gate {
+    fn active(self) -> Option<bool> {
+        match self {
+            Self::Active => Some(true),
+            Self::Inactive => Some(false),
+            Self::Empty | Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
     Unknown,
@@ -205,7 +293,10 @@ impl Frame<'_> {
     // Sample the playfield itself. The mouse can complete a short drag between
     // two captured frames, and wheel zoom has no pressed-button state.
     fn board_stamp(&self, field: Field) -> [u8; 512] {
-        let clip = field.clip;
+        self.panel_stamp(field.clip)
+    }
+
+    pub(crate) fn panel_stamp(&self, clip: RectI) -> [u8; 512] {
         std::array::from_fn(|i| {
             let x = clip.x + (2 * (i as i32 % 32) + 1) * clip.w / 64;
             let y = clip.y + (2 * (i as i32 / 32) + 1) * clip.h / 32;
@@ -232,19 +323,30 @@ impl Frame<'_> {
     pub fn character_tab(&self) -> Option<CharacterTab> {
         self.tree_tab(true)
             .or_else(|| self.tree_tab(false))
-            .or_else(|| self.equipment_tab())
+            .or_else(|| self.equipment_tab(Default::default()))
     }
 
     // The selected red tab remains fixed while the canvas moves or zooms.
     pub fn tree_tab(&self, full: bool) -> Option<CharacterTab> {
-        if self.width < 300 || self.height < 220 || self.pixels.len() != self.width * self.height * 4 {
+        self.tree_tab_at(full, crate::capture::prompts::Strip::Absent)
+    }
+
+    pub(crate) fn tree_tab_at(
+        &self,
+        full: bool,
+        strip: crate::capture::prompts::Strip,
+    ) -> Option<CharacterTab> {
+        if !crate::ui_layout::valid(self) {
             return None;
         }
         let (w, h) = (self.width as f32, self.height as f32);
+        // SkillTree_Paragon_Tabs is centered between its own triggers.
+        // Do not move its labels by the main navigation's shoulder offset.
+        let mid = strip.center().map_or(w - h * 0.32, |p| p.0);
         let (paragon_x, skills_x, y) = if full {
             (w * 0.5 + h * 0.044, w * 0.5 - h * 0.035, h * 0.040)
         } else {
-            (w - h * 0.280, w - h * 0.360, h * 0.101)
+            (mid + h * 0.040, mid - h * 0.040, h * 0.101)
         };
         let tab_highlight = |x| {
             let edge = h * 0.028;
@@ -255,9 +357,10 @@ impl Frame<'_> {
         let paragon = tab_highlight(paragon_x);
         let skills = tab_highlight(skills_x);
         if skills >= 35.0 && skills - paragon >= 27.0 {
-            return Some(CharacterTab::Skills(if full { ViewKind::Fullscreen } else { ViewKind::Panel }));
+            return crate::ui_layout::tree_tabs(self, full, true, mid).then_some(CharacterTab::Skills(
+                if full { ViewKind::Fullscreen } else { ViewKind::Panel }));
         }
-        if paragon < 35.0 || paragon - skills < 27.0 {
+        if paragon < 35.0 || paragon - skills < 27.0 || !crate::ui_layout::tree_tabs(self, full, false, mid) {
             return None;
         }
         let (left, top, right, bottom) = if full {
@@ -276,17 +379,52 @@ impl Frame<'_> {
         }))
     }
 
-    pub fn equipment_tab(&self) -> Option<CharacterTab> {
-        if self.width < 300 || self.height < 220 || self.pixels.len() != self.width * self.height * 4 {
+    pub(crate) fn equipment_tab(
+        &self,
+        nav: crate::capture::prompts::Strip,
+    ) -> Option<CharacterTab> {
+        use crate::capture::prompts::Strip;
+        if self.width < 300
+            || self.height < 220
+            || self.pixels.len() != self.width * self.height * 4
+        {
             return None;
         }
         let (w, h) = (self.width as f32, self.height as f32);
-        let equipment = self.tab_red(w - h * 0.237, h * 0.028);
-        let next_tab = self.tab_red(w - h * 0.185, h * 0.028);
+        let (first, second, y) = match nav {
+            Strip::Xbox([lb, rb]) => {
+                let s = h / 1200.;
+                let first = nav.first_icon(self.height)?;
+                (
+                    first,
+                    first + 63. * s,
+                    (lb.center().1 + rb.center().1) * 0.5,
+                )
+            }
+            Strip::Uncertain => return None,
+            Strip::Absent => (w - h * 0.237, w - h * 0.185, h * 0.028),
+        };
+        let equipment = self.tab_red(first, y);
+        let next_tab = self.tab_red(second, y);
         (equipment >= 35.0 && equipment - next_tab >= 27.0).then_some(CharacterTab::Equipment)
     }
 
-    fn tab_red(&self, x: f32, y: f32) -> f32 {
+    // CraftingBannerStack and StashBannerStack both place the local action
+    // before InventoryJump. Their widths vary with the labels. Only a
+    // selected plate can establish which pane owns the controller focus.
+    pub(crate) fn controller_source_left(&self, strip: crate::capture::prompts::Strip) -> Option<bool> {
+        let crate::capture::prompts::Strip::Xbox([lb, rb]) = strip else { return None };
+        let (left, ly) = lb.center();
+        let (right, ry) = rb.center();
+        let inset = (right - left) * 0.25;
+        let y = (ly + ry) * 0.5;
+        let action = self.tab_red(left + inset, y);
+        let inventory = self.tab_red(right - inset, y);
+        (action.max(inventory) >= 35. && (action - inventory).abs() >= 27.)
+            .then_some(action > inventory)
+    }
+
+    pub(crate) fn tab_red(&self, x: f32, y: f32) -> f32 {
         let mut total = 0.0;
         for row in -4..=4 {
             for col in -8..=8 {
@@ -309,6 +447,7 @@ impl Frame<'_> {
             return None;
         }
         let mut intensity = 0.0;
+        let (mut min, mut max) = (255f32, 0f32);
         let mut blue = 0.0;
         let mut gold = 0.0;
         for row in -2..=2 {
@@ -316,13 +455,17 @@ impl Frame<'_> {
                 let px = (x + col as f32 * pitch * 0.078).round() as usize;
                 let py = (y + row as f32 * pitch * 0.078).round() as usize;
                 let (r, g, b) = self.rgb(px, py);
-                intensity += (r + g + b) / 3.0;
+                let value = (r + g + b) / 3.0;
+                intensity += value;
+                min = min.min(value);
+                max = max.max(value);
                 blue += (b - r).max(0.0);
                 gold += (g.min(r) - b).max(0.0);
             }
         }
         Some(Cell {
-            presence: ((intensity / 25.0 - 27.0) / 15.0).clamp(-0.70, 1.0),
+            contrast: max - min,
+            presence: ((intensity / 25.0 - 35.0) / 15.0).clamp(-0.70, 1.0),
             blue: (blue / 25.0 - 9.0).clamp(0.0, 35.0) / 35.0,
             gold: (gold / 25.0 - 10.0).clamp(0.0, 40.0) / 40.0,
         })
@@ -456,7 +599,7 @@ impl Frame<'_> {
     }
 
     fn gate(&self, (x, y): (f32, f32), pitch: f32, field: Field) -> Gate {
-        let reach = pitch * 0.52;
+        let reach = pitch * RIM_REACH;
         if ![-reach, reach].into_iter().all(|dx| {
             [-reach, reach].into_iter().all(|dy| field.covers(x + dx, y + dy, self))
         }) {
@@ -1195,7 +1338,17 @@ fn locate<'a>(
 fn locate_grid<'a>(
     frame: &Frame<'_>, field: Field, models: &'a [Rotated<'a>], grid: &Grid, atlas: Option<&Atlas>,
 ) -> Option<GridFit<'a>> {
-    if let Some(origin) = atlas.and_then(|a| a.origin(grid)) {
+    let mut matches = grid.point_matches(frame, field, models, None, |x, y| grid.point(x, y));
+    let origin = atlas.and_then(|a| a.origin(grid));
+    if !matches.is_empty() {
+        // refine_grid takes a bounded sample of rims in board order. Keep the
+        // established priority for positioning independently of identification.
+        matches.sort_by_cached_key(|m| {
+            std::cmp::Reverse(grid.score(m.x, m.y, m.board).map(f32::to_bits))
+        });
+        return Some((refine_grid(frame, field, grid, &matches), matches, origin));
+    }
+    if let Some(origin) = origin {
         let matches = match_boards(grid, models, Some(origin.0), Some(origin.1));
         if !matches.is_empty() {
             return Some((refine_grid(frame, field, grid, &matches), matches, Some(origin)));
@@ -1350,6 +1503,8 @@ impl DragDisplay {
 
 #[derive(Default)]
 struct ParagonTracking {
+    // A real board can be visible even when no guide board anchors the map.
+    unplaced: Option<(Alignment, NodeReference)>,
     atlas: Option<Arc<Atlas>>,
     atlas_verified: bool,
     node_reference: Option<NodeReference>,
@@ -1372,6 +1527,7 @@ struct ParagonTracking {
 
 impl ParagonTracking {
     fn clear(&mut self) {
+        self.unplaced = None;
         self.atlas = None;
         self.atlas_verified = false;
         self.node_reference = None;
@@ -1402,7 +1558,7 @@ impl ParagonTracking {
 
     fn view_with_background(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
@@ -1413,7 +1569,8 @@ impl ParagonTracking {
         let now = Instant::now();
         let (cursor, down) = pointer;
         let just_pressed = down && !self.left_was_down;
-        let mut view = self.measured_view(frame, field, build, variant, confirmed, pointer, search);
+        let mut view = self.measured_view(input, field, build, variant, confirmed, pointer, search);
+        let frame = input.frame();
         self.left_was_down = down;
         view.full_board = field.full;
         let pitch_unit = frame.height as f32 * 0.03132;
@@ -1487,7 +1644,7 @@ impl ParagonTracking {
 
     fn measured_view(
         &mut self,
-        frame: &Frame<'_>,
+        input: &impl crate::capture::FrameSource,
         field: Field,
         build: &BuildData,
         variant: &BuildVariant,
@@ -1495,9 +1652,10 @@ impl ParagonTracking {
         pointer: ((f32, f32), bool),
         mut search: Option<&mut guide::ParagonSearch>,
     ) -> ParagonView {
+        let frame = input.frame();
         let mut result = ParagonView {
             clip: field.clip,
-            needs_class_confirmation: !confirmed && !variant.paragon.is_empty(),
+            needs_class_confirmation: !confirmed,
             ..ParagonView::default()
         };
         if !confirmed || !build.paragon_catalog_complete || !variant.paragon_topology_complete {
@@ -1509,6 +1667,17 @@ impl ParagonTracking {
             self.clear();
             return result;
         };
+        if let Some((a, reference)) = &self.unplaced {
+            if reference.field == field && reference.agrees(frame) {
+                let matches = match_visible_slots(frame, field, a, &models);
+                if !matches.is_empty() {
+                    result.record_matches(build, &plans, a, &matches, false);
+                    return result;
+                }
+            }
+            self.unplaced = None;
+            self.next_scan = None;
+        }
         if self.pose.is_some_and(|pose| pose.clip_rect != Some(field.clip)) {
             self.node_reference = None;
             // Opening or closing fullscreen changes the camera discontinuously.
@@ -1559,12 +1728,11 @@ impl ParagonTracking {
             .and_then(|p| frame.grid_with_pitch(field, Some(p.scale * unit)))
             .and_then(|grid| {
                 let origin = self.atlas.as_ref()?.origin(&grid)?;
-                let matches: Vec<_> = plans.iter().filter_map(|plan| {
-                    let x = origin.0 + plan.position[0] * SIDE as i32;
-                    let y = origin.1 + plan.position[1] * SIDE as i32;
-                    match_board(&grid, &models, x, y).filter(|m| same_board(m, plan))
-                }).collect();
-                if matches.is_empty() { return None; }
+                let matches = grid.point_matches(frame, field, &models, Some(origin), |x, y| grid.point(x, y));
+                if !matches.iter().any(|m| plans.iter().any(|plan| same_board(m, plan)
+                    && (m.x-origin.0,m.y-origin.1)==(plan.position[0]*SIDE as i32,plan.position[1]*SIDE as i32))) {
+                    return None;
+                }
                 Some((refine_grid(frame, field, &grid, &matches), matches, Some(origin)))
             });
         if image_locked || fast_fit.is_some() { self.settle_at = None; }
@@ -1593,7 +1761,7 @@ impl ParagonTracking {
             self.next_scan = Some(now + Duration::from_millis(if tracked.is_some() { 200 } else { 55 }));
             let atlas = self.atlas.get_or_insert_with(|| Arc::new(Atlas::new(&plans, &models)));
             if let Some(search) = search {
-                search.submit_grid(frame, field, Some(atlas.clone()));
+                search.submit_grid(input, field, Some(atlas.clone()));
                 None
             } else {
                 frame.grid(field).and_then(|grid| locate_grid(frame, field, &models, &grid, Some(atlas)))
@@ -1629,6 +1797,21 @@ impl ParagonTracking {
                     } else {
                         anchors.push((x, y, complete || aligned));
                     }
+                }
+            }
+            if anchors.is_empty() && tracked.is_none() {
+                // Anchor a local lattice only. Never seed guide coordinates from
+                // the wrong board or an unconfirmed connection.
+                if let Some(first) = matches.first() {
+                    result.record_matches(build, &plans, &alignment, &matches, false);
+                    let (x, y) = alignment.point(first.x, first.y);
+                    let local = Alignment { x, y, ..alignment };
+                    self.pose = None;
+                    self.atlas_verified = false;
+                    self.node_reference = None;
+                    self.motion.reset();
+                    self.unplaced = Some((local, NodeReference::at(frame, field, &alignment)));
+                    return result;
                 }
             }
             let pitch = alignment.pitch();
@@ -1707,7 +1890,7 @@ impl ParagonTracking {
             step_x: pitch * self.axis_ratio,
             step_y: pitch * (2.0 - self.axis_ratio),
         };
-        let matches = match_planned_slots(frame, field, &alignment, &plans, &models);
+        let matches = match_visible_slots(frame, field, &alignment, &models);
         self.draw(frame, field, build, &plans, &models, &alignment, &matches, &mut result);
         result
     }
@@ -1723,6 +1906,9 @@ impl ParagonTracking {
         matches: &[Match<'_>],
         result: &mut ParagonView,
     ) {
+        let anchored = self.atlas_verified || matches.iter().any(|m| plans.iter().any(|p|
+            p.position.map(|i| i * SIDE as i32) == [m.x, m.y] && same_board(m, p)));
+        result.record_matches(build, plans, alignment, matches, anchored);
         // Only remember a board identity at its expected world position.
         for m in matches {
             if let Some(plan) = plans.iter().find(|p| p.position.map(|i| i * SIDE as i32) == [m.x, m.y]) {
@@ -1755,9 +1941,22 @@ impl ParagonTracking {
             });
             let Some(board) = board else { continue };
             let m = Match { x, y, board, score: 0.0 };
-            let observed = observe_connections(frame, field, alignment, &m, plan, plans, matches, |index| {
+            let mut observed = observe_connections(frame, field, alignment, &m, plan, plans, matches, |index| {
                 self.identities.contains(&plans[index].board.id)
             });
+            // A positively identified wrong neighbour blocks that board only.
+            // Keep the correctly located board but never offer this exit.
+            if sensed.is_some() {
+                for (side, state) in observed.iter_mut().enumerate() {
+                    let Some(neighbor) = plan.neighbors[side] else { continue };
+                    let expected = &plans[neighbor];
+                    let [nx, ny] = expected.position.map(|i| i * SIDE as i32);
+                    if *state == ConnectionState::Conflict && matches.iter().any(|other|
+                        other.x == nx && other.y == ny && !same_board(other, expected)) {
+                        *state = ConnectionState::Aligned;
+                    }
+                }
+            }
             if observed.contains(&ConnectionState::Conflict) {
                 // A cropped board can lose registration during a quick
                 // movement. Hide it until the pose recovers, and discard its
@@ -1786,6 +1985,50 @@ impl ParagonTracking {
                 }
             }
         }
+    }
+}
+
+impl ParagonView {
+    // Only a separately verified map position can identify the requested
+    // replacement. Without it we can still read this board's own orientation.
+    fn record_matches(
+        &mut self,
+        build: &BuildData,
+        plans: &[PlannedBoard<'_>],
+        alignment: &Alignment,
+        matches: &[Match<'_>],
+        located: bool,
+    ) {
+        for m in matches {
+            if matches.iter().filter(|other| other.board.id == m.board.id).count() != 1 {
+                continue;
+            }
+            let listed = plans.iter().find(|p| p.board.id == m.board.id);
+            let target = if located {
+                plans.iter().find(|p| p.position.map(|v| v * SIDE as i32) == [m.x, m.y])
+            } else {
+                listed
+            };
+            self.record_board(build, m, alignment, target.map(|p| p.board), listed.is_some());
+            if let Some(plan) = target.filter(|plan| !same_board(m, plan)) {
+                self.instruction.get_or_insert_with(|| correction(build, plan, m.board));
+            }
+        }
+    }
+}
+
+fn rotation_hint(name: &str, turns: u8) -> String {
+    debug_assert!((1..=3).contains(&turns));
+    format!("「{name}」顺时针旋转 {turns} 次")
+}
+
+fn correction(build: &BuildData, plan: &PlannedBoard<'_>, actual: &Rotated<'_>) -> String {
+    let target = plan.board;
+    let name = &build.paragon_boards[&target.id].name;
+    if target.id != actual.id {
+        format!("攻略要求：{name}")
+    } else {
+        rotation_hint(name, (target.rotation + 4 - actual.rotation) % 4)
     }
 }
 
@@ -1818,11 +2061,10 @@ fn observe_connections(
     })
 }
 
-fn match_planned_slots<'a>(
+fn match_visible_slots<'a>(
     frame: &Frame<'_>,
     field: Field,
     alignment: &Alignment,
-    plans: &[PlannedBoard<'_>],
     models: &'a [Rotated<'a>],
 ) -> Vec<Match<'a>> {
     let clip = field.clip;
@@ -1838,16 +2080,21 @@ fn match_planned_slots<'a>(
             cells.push(frame.cell(x, y, pitch, field));
         }
     }
-    let grid = Grid { x: 0.0, y: 0.0, pitch, cols, rows, cells };
-    let slots: HashSet<_> = plans.iter().flat_map(|plan| {
-        std::iter::once([0, 0]).chain(SIDES).map(move |[dx, dy]| {
-            ((plan.position[0] + dx) * SIDE as i32, (plan.position[1] + dy) * SIDE as i32)
-        })
-    }).collect();
-    slots.into_iter().filter_map(|(x, y)| {
-        let m = match_board(&grid, models, x - x0, y - y0)?;
-        Some(Match { x, y, ..m })
-    }).collect()
+    let (x, y) = alignment.point(x0, y0);
+    let grid = Grid { x, y, pitch, cols, rows, cells };
+    // The refined horizontal and vertical steps may differ. Use the same
+    // centres for the rim test and for the contrast samples taken above.
+    let mut matches = grid.point_matches(frame, field, models, Some((-x0, -y0)), |col, row| {
+        alignment.point(x0 + col, y0 + row)
+    });
+    if matches.is_empty() {
+        matches = match_boards(&grid, models, Some(-x0), Some(-y0));
+    }
+    for m in &mut matches {
+        m.x += x0;
+        m.y += y0;
+    }
+    matches
 }
 
 fn draw_board(
@@ -1862,15 +2109,17 @@ fn draw_board(
     result: &mut ParagonView,
 ) {
     let pitch = alignment.pitch();
-    result.label_boards.push(labels::LabelBoard::new(m, alignment));
-    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks,
+    result.reserve_board(m, alignment);
+    draw_selected(frame, field, plan.board, m, alignment, &mut result.marks, Placement::Attached,
         |x, y, kind| frame.shows_rim(x, y, pitch, kind == MarkKind::Gate, field), |c, r, x, y| {
         let (side, active, next) = observed.iter().enumerate().find_map(|(side, state)| {
             let ConnectionState::Pending(active) = state else { return None };
             if gate_cell(side) != (c, r) { return None; }
             Some((side, *active, plans[plan.neighbors[side]?].board))
         })?;
-        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch });
+        let [dx, dy] = SIDES[side];
+        let facing = alignment.point(m.x + c + dx, m.y + r + dy);
+        result.portals.push(Portal { target: next.id.clone(), side, x, y, pitch, facing });
         let name = &build.paragon_boards[&next.id].name;
         // Keep the cue on its gate so it disappears with the mark. Multiple
         // exits never compete for the HUD or replace a positioning hint.
@@ -1879,9 +2128,15 @@ fn draw_board(
     });
 }
 
+#[derive(Clone, Copy)]
+enum Placement {
+    Attached,
+    Preview,
+}
+
 fn draw_selected(
     frame: &Frame<'_>, field: Field, board: &ParagonBoard, m: &Match<'_>,
-    alignment: &Alignment, marks: &mut Vec<Mark>,
+    alignment: &Alignment, marks: &mut Vec<Mark>, placement: Placement,
     visible: impl Fn(f32, f32, MarkKind) -> bool,
     mut gate_label: impl FnMut(i32, i32, f32, f32) -> Option<String>,
 ) {
@@ -1907,19 +2162,36 @@ fn draw_selected(
         }
         let label = match kind {
             MarkKind::Gate => gate_label(c as i32, r as i32, x, y),
-            // Only the glyph's name is drawn, centred on its socket ring.
-            // Rank and the "目标·" prefix would clutter the small ring.
             MarkKind::Glyph => board.glyphs.iter().find(|glyph| glyph.cell == *cell)
                 .map(|glyph| glyph.name.clone()),
             MarkKind::Node => None,
         };
-        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label });
+        if kind == MarkKind::Glyph && label.as_ref().is_none_or(|name| name.trim().is_empty()) {
+            continue;
+        }
+        let socket = (kind == MarkKind::Glyph).then(|| GlyphSocket { board: board.id.clone(), cell: *cell });
+        let active = match (placement, kind) {
+            // The picker shows a planned route, with no observed allocation.
+            // The attached parent still has its own observed state.
+            (Placement::Preview, _) => None,
+            (_, MarkKind::Gate) => frame.gate((x, y), pitch, field).active(),
+            _ => frame.allocated(x, y, pitch, field),
+        };
+        marks.push(Mark { x: x + 0.5, y: y + 0.5, pitch, kind, label, active, socket, glyph_matched: false });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unobserved_gate_is_not_an_inactive_gate() {
+        assert_eq!(Gate::Unknown.active(), None);
+        assert_eq!(Gate::Empty.active(), None);
+        assert_eq!(Gate::Inactive.active(), Some(false));
+        assert_eq!(Gate::Active.active(), Some(true));
+    }
 
     #[test]
     fn eternal_zoom_shows_a_planner_glyph_only_after_class_confirmation() {
@@ -1937,8 +2209,10 @@ mod tests {
         };
         let mut guide = ParagonGuide::new(std::path::Path::new("../../data"));
         let mut solve = |confirmed| guide.update(&f, field, build, variant, confirmed, (2094.,636.), false);
-        assert!(solve(false).marks.is_empty());
+        let waiting = solve(false);
+        assert!(waiting.needs_class_confirmation && waiting.marks.is_empty());
         let view = solve(true);
+        assert!(!view.needs_class_confirmation);
         let shown: Vec<_> = view.visible_marks(2560, 1440).collect();
         let glyphs: Vec<_> = shown.iter().filter(|(m, _)| m.kind == MarkKind::Glyph).collect();
         assert_eq!(glyphs.len(), 1);
@@ -1983,6 +2257,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(solve(false).marks.is_empty());
+    }
+
+    #[test]
+    fn wrong_attached_board_only_suppresses_its_own_marks() {
+        let selected: crate::desktop_session::Selection =
+            serde_json::from_str(include_str!("../../../test/fixtures/paragon/25bm-v5.json")).unwrap();
+        let build = &selected.build;
+        let mut variant = build.variants[selected.variant].clone();
+        let child = variant.paragon.iter_mut().find(|b| b.id=="Paragon_Barb_03").unwrap();
+        child.id = "Paragon_Barb_01".into();
+        child.selected.clear();
+        child.glyphs.clear();
+        let mut pixels = image::open("../../test/fixtures/paragon/root.jpg").unwrap().into_rgba8();
+        for p in pixels.pixels_mut() { p.0.swap(0,2); }
+        let frame = Frame { pixels: pixels.as_raw(), width:2048, height:1152 };
+        let Some(CharacterTab::Paragon(field)) = frame.character_tab() else {panic!()};
+        let view = ParagonTracking::default().view(&frame,field,build,&variant,true,((0.,0.),false));
+        assert_eq!(view.instruction.as_deref(),Some("攻略要求：出血"));
+        assert_eq!(view.boards, ["开始", "血怒"]);
+        assert_eq!(view.visible_marks(2048,1152).count(),96);
     }
 
     #[test]
@@ -2193,7 +2487,7 @@ mod tests {
             hover_rect: Some(RectI { x: 160, y: 80, w: 50, h: 50 }),
             ..ParagonView::default()
         };
-        let mark = Mark { x: 100.0, y: 100.0, pitch: 30.0, kind: MarkKind::Node, label: None };
+        let mark = Mark { x: 100.0, y: 100.0, pitch: 30.0, kind: MarkKind::Node, label: None, active: Some(false), socket: None, glyph_matched: false };
         assert_eq!(view.screen_position(&mark, 800, 600), Some((100.0, 100.0)));
         view.display_offset = (52.0, 0.0);
         assert_eq!(view.screen_position(&mark, 800, 600), None);
@@ -2325,6 +2619,7 @@ mod tests {
             for x in 15..15+cols {
                 let bits = if x < SIDE { left[y] } else { right[y] };
                 cells.push(Some(Cell {
+                    contrast: 0.0,
                     presence: if bits & (1 << (x % SIDE)) == 0 { -0.7 } else { 1.0 },
                     blue: 0.0, gold: 0.0,
                 }));
@@ -2555,9 +2850,9 @@ mod tests {
     }
 
     #[test]
-    fn only_an_active_character_tab_is_recognized() {
+    fn isolated_red_patches_are_not_tabs() {
         let (width, height) = (800, 450);
-        for (x, y, paragon) in [(384, 18, false), (420, 18, true), (638, 45, false), (674, 45, true)] {
+        for (x, y) in [(384,18),(420,18),(638,45),(674,45)] {
             let mut pixels = vec![0; width * height * 4];
             for row in y - 6..=y + 6 {
                 for column in x - 8..=x + 8 {
@@ -2565,12 +2860,7 @@ mod tests {
                 }
             }
             let frame = Frame { pixels: &pixels, width, height };
-            assert!(match frame.character_tab() {
-                Some(CharacterTab::Paragon(_)) => paragon,
-                Some(CharacterTab::Skills(_)) => !paragon,
-                Some(CharacterTab::Equipment) => false,
-                None => false,
-            });
+            assert!(frame.character_tab().is_none());
         }
         let blank = vec![0; width * height * 4];
         assert!(Frame { pixels: &blank, width, height }.character_tab().is_none());
@@ -2586,7 +2876,7 @@ mod tests {
             }
         }
         let frame = Frame { pixels: &pixels, width, height };
-        assert!(matches!(frame.character_tab(), Some(CharacterTab::Skills(ViewKind::Panel))));
+        assert!(frame.character_tab().is_none());
     }
 
     #[test]

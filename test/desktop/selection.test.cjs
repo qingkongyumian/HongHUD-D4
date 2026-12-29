@@ -647,3 +647,21 @@ test('embedded D2Core opens separately and hands the chosen variant to online pr
   c.feedback('网络错误',false,true);
   assert.equal(e['browse-d2core'].disabled,false);
 });
+
+test('hero preview is separate from a confirmed local guide association', () => {
+  const {context, elements, messages} = panel();
+  vm.runInNewContext("build = {class:'Barbarian',source:{issues:[]}}; buildKey = 5; variantIndex = 1", context);
+  const hero = {name:'A', class:'Barbarian', realm:'SeasonalSoloSelfFound', level:34, visit:3};
+  const badge = elements['selected-hero'], link = elements['link-hero'];
+  context.renderHero({hero});
+  assert.equal(badge.textContent,'当前选中 A · 野蛮人 · 赛季独狼 · 等级 34');
+  assert.equal(link.hidden,true);
+  context.renderHero({previous_hero:{...hero,level:null,paragon:40,confirmed:true}});
+  assert.match(badge.textContent,/上次确认.*巅峰 40/);
+  assert.equal(link.hidden,false);
+  link.onclick();
+  assert.deepEqual(messages.pop(),{linkHero:3,build_key:5,variant:1});
+  context.renderHero({});
+  assert.equal(link.onclick,null);
+  assert.equal(badge.hidden,true);
+});

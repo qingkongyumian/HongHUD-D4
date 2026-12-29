@@ -12,6 +12,7 @@ mod guide_import;
 mod platform;
 use platform::Source;
 mod shelf;
+mod hero_guides;
 mod panel_art;
 mod target_card;
 #[path = "../../shared/card_event.rs"]
@@ -423,6 +424,7 @@ fn run() -> Result<()> {
     let mut offered = None::<(Value, bool)>;
     let mut removed: Vec<(String,Instant)> = Vec::new();
     let mut remote = None::<WebView>;
+    let mut heroes = hero_guides::Memory::default();
     let mut next_status = Instant::now();
     let mut boss = world_boss::Timer::new(&home);
     let mut last_text = String::new();
@@ -791,6 +793,13 @@ fn run() -> Result<()> {
                     return;
                 }
                 if cmd.get("build_key").is_some() && cmd["build_key"]!=engine.key {return;}
+                if let Some(visit)=cmd["linkHero"].as_u64(){
+                    if let Some(i)=engine.saved_variant.filter(|i|cmd["variant"]==*i && cmd["build_key"]==engine.key) {
+                        let ok=heroes.link(&home,visit,&current,i).is_ok();
+                        ui(&panel,&format!("heroNotice({})",json!(if ok {"已记住攻略和方案"} else {"未保存，请重新确认角色或攻略"})));
+                    }
+                    return;
+                }
                 let ready=cmd["ready"]==true;
                 if cmd["browseD2Core"]==true {
                     if pending.is_some() || offered.is_some() {return;}
@@ -928,7 +937,14 @@ fn run() -> Result<()> {
                         }
                         _=>{}
                     }
-                }else if [diagnostics_settings::DETAILS_KEY, diagnostics_settings::MINI_KEY,
+                }else if cmd["open_scene_reports"] == true {
+                    let dir = home.join(diagnostics_settings::SNAPSHOTS);
+                    if fs::create_dir_all(&dir).is_err() || !open_url(&dir.to_string_lossy()) {
+                        ui(&panel, &format!("diagnosticsSettings({})",
+                            diagnostics.panel_state(Some("无法打开诊断目录".into()))));
+                    }
+                }else if [diagnostics_settings::SNAPSHOT_KEY, diagnostics_settings::BOSS_PLAY_KEY,
+                    diagnostics_settings::DETAILS_KEY, diagnostics_settings::MINI_KEY,
                     diagnostics_settings::WORLD_KEY, diagnostics_settings::ENABLED_KEY,
                     diagnostics_settings::MAX_MB_KEY].iter().any(|&key| cmd.get(key).is_some()) {
                     let error = diagnostics.update(&cmd);
@@ -1138,6 +1154,7 @@ fn run() -> Result<()> {
                 }
                 if let Ok(Some(exit))=engine.child.as_mut().map_or(Ok(None),|c|c.try_wait()){
                     engine.child=None;
+                    heroes=hero_guides::Memory::default();
                     diagnostics.record(Level::Warn,"desktop_overlay_stopped",exit);
                     ui(&panel,&format!("stopped({})",json!(format!("识别引擎已退出（{exit}）"))));
                 }
@@ -1148,6 +1165,14 @@ fn run() -> Result<()> {
                             // Also persist variants chosen by the overlay hotkey or tray.
                             engine.remember(&current,i);
                         }
+                    }
+                    match heroes.update(&home,&s,&current,pending.is_some() || offered.is_some() || updating){
+                        Ok(Some((b,i)))=>match engine.select(&b,i,true){
+                            Ok(())=>{last_text.clear();show(&panel,&engine,&b,i,true);current=b;return;},
+                            Err(e)=>build_error(&mut diagnostics,&panel,e),
+                        },
+                        Err(_)=>ui(&panel,"heroNotice('角色攻略记录不可用，请选择完整攻略后重新关联。')"),
+                        Ok(None)=>{},
                     }
                     let js=format!("runtime({s})");
                     if js!=last_text{ui(&panel,&js);last_text=js;}

@@ -2,17 +2,30 @@
 
 日常使用先读玩家说明，修改代码从开发与启动开始。验收、性能和回放记录反映文中标记的版本、设备与时间，不能替代当前版本的回归结果。
 
+继续游戏画面检测工作，先看[下一步与开发顺序](scene-review-roadmap.md)、[Phase 6 盘面与技能验收](scene-skills-review.md)、[Phase 5 性能与回归](scene-performance-review.md)和[03 遗留项](scene-review-roadmap.md#03-遗留项)。
+
 ## 玩家与运行
 
-- [洪哥暗黑4助手使用说明](player-guide.md)（含装备对照与 F8 设置）
+- [洪哥暗黑4助手使用说明](player-guide.md)（含最低分辨率、巫师附魔角框、巅峰盘职业确认、盘名与旋转提示、装备对照、快捷键和误检诊断）
 - [Mobalytics 第 16 赛季 79 条字段核验明细](mobalytics-s16-audit.md)
 - [五平台构筑导入、部分配置、第 16 赛季多职业原文实测与 74542 回放](import-platforms.md)
 - [地狱狂潮蠕虫候选点](hellwyrm.md)
 
 ## 开发与运维
 
-- [用带注释的 Tag 发布 Windows 便携版](release-highlights.md)
+- [游戏画面证据规范](scene-detection.md#游戏画面证据规范)（真实截图、客户反馈、[静态原图与连续记录](scene-detection.md#静态原图与连续记录)、回放统计与缺样处理）
+- [实机连续采集与离线分析](scene-live-capture.md)（Windows 游戏客户区原帧、隔离采集版、[只记录捕获事件](scene-live-capture.md#只记录捕获事件)、启停与清单校验）
+- [Phase 6 · 护身符盘、技能与巅峰盘（34～47）](scene-skills-review.md)（七槽核对、实际投入与装备贡献、技能和兵器分配、巅峰盘状态、[缺项](scene-skills-review.md#缺项)与[复跑方法](scene-skills-review.md#复跑方法)）
+- [Phase 4 · 背包与装备验收（17～33）](scene-equipment-review.md)（背包符文、选槽、单双卡、词条与镶嵌、连续回放及待补实机证据）
+- [Phase 3 · 捕获与缩放验收（02、03）](scene-capture-review.md)（失效帧、恢复、高清画面下的技能徽章、实机待验范围）
+- [游戏界面识别与定位规范](scene-detection.md#游戏界面识别与定位规范)（识别容错、像素级定位、正式 GPU 对照）
+- [总表 03 · 分辨率与缩放适配验收](scene-scale-review.md)（真实样本、亡者低语判页、装备卡回火图标与同名词条、红宝石插槽定位、装备卡淡入与手柄切槽、技能树底栏、徽章与细框、佣兵页面、超宽屏、窗口切换与捕获异常、本机功能验收与运行开销）
+- [总表 04 · 键鼠与手柄布局核对](scene-input-review.md)（[共用定位与输入判断](scene-input-review.md#共用定位与输入判断)、[单帧回归](scene-input-review.md#单帧回归)、[焦点与切页](scene-input-review.md#焦点与切页)、[相邻装备图标与卡内图案](scene-input-review.md#相邻装备图标与卡内图案)、[静态读卡与离屏绘制](scene-input-review.md#静态读卡与离屏绘制)、[连续记录与提交时刻](scene-input-review.md#连续记录与提交时刻)、[开销](scene-input-review.md#输入判断与按需搜索开销)、[缺图与未测条件](scene-input-review.md#缺图与未测条件)）
+- [总表 08 · 页面分类与任务调度](scene-page-review.md)（[页面共存矩阵](scene-page-review.md#页面共存矩阵)、[任务与结果有效期](scene-page-review.md#任务与结果有效期)、[回放验收](scene-page-review.md#回放验收)、[证据缺口](scene-page-review.md#证据缺口)）
+- [Phase 2 · 职业识别与确认（11～14、16）](scene-class-review.md) · [选角识别与角色攻略](scene-class-review.md#角色与攻略关联)
+- [用带注释的 Tag 发布 Windows 便携版](release-highlights.md) · [悬浮层检查](release-highlights.md#悬浮层检查) · [下载文件名](release-highlights.md#windows-下载文件名)
 
+- [场景识别规则与回放范围](scene-detection.md) · [GPU 场景检测](scene-detection.md#gpu-场景检测) · [GPU 回放与计时](scene-detection.md#gpu-回放与计时) · [模板质量与运行容差](scene-detection.md#模板质量与运行容差) · [角色选择界面](scene-detection.md#角色选择界面) · [断线弹窗](scene-detection.md#断线弹窗) · [游戏主界面](scene-detection.md#游戏主界面) · [四项纹理回放结果](scene-detection.md#四项纹理回放结果) · [技能栏职业识别](scene-detection.md#技能栏职业识别) · [大地图](scene-detection.md#大地图) · [职业确认状态机](scene-detection.md#职业确认状态机)
 - [悬浮层运行架构与失效规则](overlay-runtime.md) · [五阶段验收与实测数据](overlay-runtime-validation.md)
 - [游戏数据建模](game-data.md) · [技能树分类图标](game-data.md#技能树分类图标)
 - [调谐棱柱图标与词缀池核验](prisms.md)
@@ -28,14 +41,17 @@
 
 ## 计划与验收
 
+- [游戏画面检测 · 52 项审查总表](scene-review-roadmap.md#52-项审查总表) · [五阶段开发顺序](scene-review-roadmap.md#五阶段开发顺序) · [7 项技术待办](scene-review-roadmap.md#技术待办) · [人工验收与回归基线](scene-review-roadmap.md#验收与回归基线)
 - [HongHUD 暗黑核高亮执行总清单](highlight-roadmap.md)
 - [装备卡逐项验收](equipment-highlight-todo.md)
-- [游戏内统一合成、装备目标卡、重复悬停复用、淡入文字恢复与 OCR 分段实测](card-composition.md)
+- [游戏内统一合成、装备目标卡、重复悬停复用、淡入文字恢复与 OCR 分段实测](card-composition.md) · [单卡方向与项链反馈](card-composition.md#单卡方向与项链反馈)
 - [高亮第一阶段试用验收](highlight-phase1-acceptance.md)
 - [暗黑核高亮覆盖表](highlight-coverage.md)
 - [02 · 双卡实机基线与回放](highlight-baseline.md)
 
 ## 性能与历史测量
+
+- [Phase 5 · 悬浮层性能与回归](scene-performance-review.md)（整帧共享、回读顺序、职业 GPU、待机、装备定位与 OCR、[复跑方法](scene-performance-review.md#复跑方法)）
 
 - [活动态抓屏与装备 OCR 实测](active-capture-ocr-performance.md)
 - [08 · 装备页预热和双卡识别时延](highlight-equipment-performance.md)

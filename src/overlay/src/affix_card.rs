@@ -1,5 +1,7 @@
 use crate::matcher::RectI;
 
+mod power_label;
+
 const SAMPLE_HEIGHT: usize = 384;
 const MIN_BORDER: usize = 46;
 const MAX_GAP: usize = 3;
@@ -68,7 +70,7 @@ pub(crate) fn body_edges(
         return None;
     }
     let scale = |v: i32| (v * h as i32 + 720) / 1440;
-    let step = scale(540);
+    let step = (450 * h as i32 + 600) / 1200;
     let half = scale(268);
     let detect = |cx: i32, near: i32| -> Option<i32> {
         if cx < half || cx + half > w as i32 {
@@ -99,6 +101,14 @@ pub(crate) fn body_edges(
         };
         let lo = (near - step).max(0);
         let hi = (near + step).min(h as i32 - scale(20));
+        let equipped = |&y: &i32| {
+            y >= scale(32) && [-5,-3,3,5].into_iter().all(|p| {
+                [18,25,32].into_iter().all(|d| {
+                    let (g,r,b) = sample(y-scale(d),p);
+                    g > 90 && g.max(r).max(b) - g.min(r).min(b) < 36
+                })
+            })
+        };
         let mut rails = (lo..hi).filter(|&y| {
             let (g, r, _) = sample(y, 0);
             if g < r + 2 && {
@@ -110,9 +120,14 @@ pub(crate) fn body_edges(
             if !metal(y, 48) || !metal(y + scale(3), 24) {
                 return false;
             }
+            // The metal rail and the pale equipped banner are outside
+            // the animated rarity layer. Its glow can completely fill the
+            // groove below them, including on the first captured frame.
+            if equipped(&y) { return true; }
             let mut contrast = 0;
             let mut dark = 0;
             let mut inside = 0;
+            let mut glow = 0;
             for p in PROBES {
                 let groove = (scale(8)..=scale(11))
                     .map(|j| sample(y + j, p).0)
@@ -126,23 +141,20 @@ pub(crate) fn body_edges(
                     .max()
                     .unwrap();
                 dark += groove;
-                inside += sample(y + scale(20), p).0;
+                let (g, r, b) = sample(y + scale(20), p);
+                inside += g;
+                // On a bannerless Horadric card the animated teal fill can
+                // be brighter than the trim. Still require the fixed metal
+                // and the dark groove across the width of the card.
+                glow += i32::from(g.min(b) > r + 32 && g > groove + 38);
                 contrast += i32::from(trim > groove + 34);
             }
-            dark < 58 * 7 && inside < 122 * 7 && contrast >= 5
+            dark < 58 * 7 && contrast >= 5 && (inside < 122 * 7 || glow >= 5)
         });
         // The character panel has its own metal rail above short equipped
         // tooltips. Prefer a verified body rail under a pale equipment banner.
         // The anchor is still the rail itself, even for bannerless items.
         let first = rails.next()?;
-        let equipped = |&y: &i32| {
-            y >= scale(32) && [-5,-3,3,5].into_iter().all(|p| {
-                [18,25,32].into_iter().all(|d| {
-                    let (g,r,b) = sample(y-scale(d),p);
-                    g > 90 && g.max(r).max(b) - g.min(r).min(b) < 36
-                })
-            })
-        };
         if equipped(&first) { return Some(first); }
         Some(rails.find(equipped).unwrap_or(first))
     };
@@ -216,6 +228,24 @@ pub(crate) fn body_edges(
 }
 
 impl CardLocator {
+    /// Global card searches include menu, map and combat frames. A dark
+    /// rectangle alone should never start the OCR worker on those pages.
+    /// The label only admits candidates. OCR still has to resolve the type,
+    /// numeric power, slot and current guide target.
+    pub(crate) fn find_global(
+        &mut self,
+        frame: &[u8],
+        size: (usize, usize),
+        cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        let mut cards = self.find::<true>(frame, size, cursor_x)?;
+        if !power_label::present(frame, size, cards.hovered) {
+            return None;
+        }
+        cards.equipped = cards.equipped.filter(|&r| power_label::present(frame, size, r));
+        Some(cards)
+    }
+
     pub(crate) fn find_inventory(
         &mut self,
         frame: &[u8],
@@ -236,8 +266,24 @@ impl CardLocator {
     pub(crate) fn find<const COLOR: bool>(
         &mut self,
         frame: &[u8],
-        (width, height): (usize, usize),
+        size: (usize, usize),
         cursor_x: i32,
+    ) -> Option<LocatedCards> {
+        self.locate::<COLOR>(frame, size, Some(cursor_x))
+    }
+
+    // Raw OCR diagnostics can inspect both regions even when their roles
+    // cannot be established. This ordering never authorizes a comparison.
+    #[cfg(test)]
+    pub(crate) fn unordered(&mut self, frame: &[u8], size: (usize, usize)) -> Option<LocatedCards> {
+        self.locate::<false>(frame, size, None)
+    }
+
+    fn locate<const COLOR: bool>(
+        &mut self,
+        frame: &[u8],
+        (width, height): (usize, usize),
+        cursor: Option<i32>,
     ) -> Option<LocatedCards> {
         let _locate = crate::telemetry::span("equipment_card_locate");
         if self.size != (width, height) {
@@ -255,52 +301,50 @@ impl CardLocator {
         if cols < 3 || rows < MIN_BORDER || frame.len() < width * height * 4 {
             return None;
         }
+        // The color channels are only needed to compare two neighbors on
+        // the same row. Keep that row hot, retaining just gray for the banner
+        // and text checks and the original column order for rail matching.
         if COLOR {
-            self.color.resize(rows * cols, [0; 3]);
+            self.color.resize(cols, [0; 3]);
         }
+        let pixels = frame.as_chunks::<4>().0;
         for (sy, &[a, b]) in self.ys.iter().enumerate() {
-            let top = &frame[a * width * 4..][..width * 4];
-            let bottom = &frame[b * width * 4..][..width * 4];
+            let top = &pixels[a * width..][..width];
+            let bottom = &pixels[b * width..][..width];
+            let gray = &mut self.gray[sy * cols..][..cols];
             for (sx, &[l, r]) in self.xs.iter().enumerate() {
-                let i = sy * cols + sx;
-                let mean = |channel| -> u16 {
-                    (u16::from(top[4 * l + channel])
-                        + u16::from(top[4 * r + channel])
-                        + u16::from(bottom[4 * l + channel])
-                        + u16::from(bottom[4 * r + channel]))
-                        / 4
-                };
-                let (blue, green, red) = (mean(0), mean(1), mean(2));
+                let [blue, green, red] = mean_bgr(top[l], top[r], bottom[l], bottom[r]);
                 if COLOR {
-                    // Green is enough for the dark-panel and text checks. Use
-                    // all three channels for the actual border search.
-                    self.gray[i] = green as u8;
-                    self.color[i] = [blue as u8, green as u8, red as u8];
+                    gray[sx] = green;
+                    self.color[sx] = [blue, green, red];
                 } else {
-                    self.gray[i] = ((29 * blue + 150 * green + 77 * red) / 256) as u8;
+                    gray[sx] = ((29 * blue as u16 + 150 * green as u16 + 77 * red as u16) / 256) as u8;
+                }
+            }
+            let columns = self.edges.chunks_exact_mut(rows).skip(1);
+            if COLOR {
+                for (column, pair) in columns.zip(self.color.windows(3)) {
+                    let [b1, g1, r1] = pair[0];
+                    let [b2, g2, r2] = pair[2];
+                    column[sy] = b1.abs_diff(b2).max(g1.abs_diff(g2)).max(r1.abs_diff(r2));
+                }
+            } else {
+                for (column, pair) in columns.zip(gray.windows(3)) {
+                    column[sy] = pair[0].abs_diff(pair[2]);
                 }
             }
         }
         for x in 1..cols - 1 {
-            let line = &mut self.edges[x * rows..][..rows];
-            for (y, edge) in line.iter_mut().enumerate() {
-                let i = y * cols + x;
-                *edge = if COLOR {
-                    let [b1, g1, r1] = self.color[i - 1];
-                    let [b2, g2, r2] = self.color[i + 1];
-                    b1.abs_diff(b2).max(g1.abs_diff(g2)).max(r1.abs_diff(r2))
-                } else {
-                    self.gray[i - 1].abs_diff(self.gray[i + 1])
-                };
-            }
-            find_borders(line, &mut self.borders[x]);
+            find_borders(&self.edges[x * rows..][..rows], &mut self.borders[x]);
         }
 
         self.candidates.clear();
         // The game's UI scales with the render height. Search paired rails
         // across the entire frame, including cards away from the equipment pane.
-        let min_width = 402 * rows / 1152;
-        let max_width = 436 * rows / 1152;
+        // ItemTooltipTemplate (49777) MainStack is 450 wide, with 11
+        // units of inner padding per side. Include partial sampled edge cells.
+        let min_width = ((450-2*11) * rows / 1200).saturating_sub(2);
+        let max_width = 450 * rows / 1200 + 1;
         let min_span = 140 * rows / 1152;
         let strong_border = if COLOR { 3300 } else { 3000 };
         let weak_border = if COLOR { 2750 } else { 2450 };
@@ -373,15 +417,23 @@ impl CardLocator {
             (other, strongest)
         };
         // A controller can move focus without moving the Windows pointer.
-        // Prefer a unique equipped banner, otherwise keep the mouse rule.
+        // Prefer a unique equipped banner. A hidden pointer without a
+        // confirmed pane is not evidence for the leftmost tooltip.
         let top = left.top.min(right.top);
-        let banners = (self.equipped_banner(left, top), self.equipped_banner(right, top));
+        let mut banners = (self.equipped_banner(left, top), self.equipped_banner(right, top));
+        if banners == (false, false) {
+            banners = (self.translucent_banner(left, top), self.translucent_banner(right, top));
+        }
         let left = self.crop(left, (width, height));
         let right = self.crop(right, (width, height));
         let focus_left = match banners {
             (true, false) => false,
             (false, true) => true,
-            _ => cursor_x < (left.x + left.w + right.x) / 2,
+            _ => match cursor {
+                Some(x) if (0..width as i32).contains(&x) => x < (left.x + left.w + right.x) / 2,
+                Some(_) => return None,
+                None => true,
+            },
         };
         let (hovered, equipped) = if focus_left {
             (left, right)
@@ -435,6 +487,16 @@ impl CardLocator {
     }
 
     fn equipped_banner(&self, card: Candidate, top: usize) -> bool {
+        self.banner::<false>(card, top)
+    }
+
+    // Only use relative contrast to break an unresolved pair. A bright scene
+    // can show through the lettering and part of the metal trim.
+    fn translucent_banner(&self, card: Candidate, top: usize) -> bool {
+        self.banner::<true>(card, top)
+    }
+
+    fn banner<const RELATIVE: bool>(&self, card: Candidate, top: usize) -> bool {
         // The pale "已装备" strip spans the card above its body. Check both
         // flanks against the dark trim and require lettering in the middle.
         // Work in the existing sample grid, including when a rail starts late.
@@ -451,10 +513,27 @@ impl CardLocator {
                 let border = self.gray[i - trim * cols].max(self.gray[i + trim * cols]);
                 wing >= 105 && wing.saturating_sub(border) >= 35
             }).count();
-            if bright < 5 {
+            // Four of six samples still require contrast on both sides.
+            let required = if RELATIVE { 4 } else { 5 };
+            if bright < required {
                 return false;
             }
-            let center = &self.gray[row + width * 2 / 5..row + width * 3 / 5];
+            let center = |r: usize| &self.gray[r + width * 2 / 5..r + width * 3 / 5];
+            if RELATIVE {
+                // Estimate the pale backing without averaging in dark strokes.
+                let lettering = |&r: &usize| {
+                    let line = center(r);
+                    let pale = line.iter().copied().filter(|&v| v >= 115);
+                    let count = pale.clone().count();
+                    if count < 4 || count * 2 < line.len() {
+                        return false;
+                    }
+                    let backing = pale.map(usize::from).sum::<usize>() / count;
+                    line.iter().filter(|&&v| usize::from(v) + 35 <= backing).count() >= 3
+                };
+                return [row - cols, row, row + cols].into_iter().filter(lettering).count() >= 2;
+            }
+            let center = center(row);
             center.iter().filter(|&&v| v < 95).count() >= 3
                 && center.iter().filter(|&&v| v >= 115).count() >= 4
         })
@@ -638,6 +717,17 @@ pub(crate) fn is_left_comparison(left: RectI, right: RectI, screen_height: usize
         && overlap * 3 >= left.h.min(right.h) * 2
 }
 
+// Four samples of each channel sum to at most 1020. Sixteen bits of separation
+// let blue and red share one integer sum with the same truncation as
+// three independent means. Alpha never enters either sum.
+#[inline]
+fn mean_bgr(a: [u8; 4], b: [u8; 4], c: [u8; 4], d: [u8; 4]) -> [u8; 3] {
+    let [a, b, c, d] = [a, b, c, d].map(u32::from_le_bytes);
+    let sum = |mask| (a & mask) + (b & mask) + (c & mask) + (d & mask);
+    let br = sum(0x00ff_00ff);
+    [(br >> 2) as u8, (sum(0x0000_ff00) >> 10) as u8, (br >> 18) as u8]
+}
+
 fn sample_positions(length: usize, count: usize) -> Vec<[usize; 2]> {
     (0..count)
         .map(|i| {
@@ -649,15 +739,25 @@ fn sample_positions(length: usize, count: usize) -> Vec<[usize; 2]> {
         .collect()
 }
 
+// SSE2 is part of the x64 baseline. Compare unsigned bytes in groups,
+// then walk set bits from top to bottom in the original order.
+#[inline]
+fn border_hits(block: &[u8; 16]) -> u32 {
+    use std::arch::x86_64::*;
+    // The array guarantees all 16 bytes are in bounds, without alignment.
+    unsafe {
+        let values = _mm_loadu_si128(block.as_ptr().cast());
+        let threshold = _mm_set1_epi8(15);
+        _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(values, threshold), threshold)) as u32
+    }
+}
+
 fn find_borders(line: &[u8], borders: &mut Vec<Border>) {
     borders.clear();
     let mut top = 0;
     let mut last = 0;
     let mut hits = 0;
-    for (y, &edge) in line.iter().enumerate() {
-        if edge < 15 {
-            continue;
-        }
+    let mut hit = |y| {
         if hits > 0 && y > last + MAX_GAP + 1 {
             finish_border(borders, top, last + 1, hits);
             hits = 0;
@@ -667,6 +767,17 @@ fn find_borders(line: &[u8], borders: &mut Vec<Border>) {
         }
         last = y;
         hits += 1;
+    };
+    let (blocks, tail) = line.as_chunks::<16>();
+    for (i, block) in blocks.iter().enumerate() {
+        let mut mask = border_hits(block);
+        while mask != 0 {
+            hit(i * 16 + mask.trailing_zeros() as usize);
+            mask &= mask - 1;
+        }
+    }
+    for (i, &edge) in tail.iter().enumerate() {
+        if edge >= 15 { hit(blocks.len() * 16 + i); }
     }
     finish_border(borders, top, last + 1, hits);
 }
@@ -681,6 +792,30 @@ fn finish_border(borders: &mut Vec<Border>, top: usize, bottom: usize, hits: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_means_preserve_integer_rounding_and_ignore_alpha() {
+        // Exhaust the possible sum in one lane while the adjacent lane
+        // counts down and the unused high byte changes independently.
+        for sum in 0u16..=4 * 255 {
+            let values: [[u8; 4]; 4] = std::array::from_fn(|i| {
+                let x = sum.saturating_sub(255 * i as u16).min(255) as u8;
+                [x, x.rotate_left(3), 255 - x, !x.rotate_left(1)]
+            });
+            let mean = std::array::from_fn(|i| (values.iter().map(|v| u16::from(v[i])).sum::<u16>() / 4) as u8);
+            let [a, b, c, d] = values;
+            assert_eq!(mean_bgr(a, b, c, d), mean);
+        }
+    }
+
+    #[test]
+    fn border_mask_uses_the_original_unsigned_threshold_in_every_lane() {
+        for value in u8::MIN..=u8::MAX {
+            let lanes = std::array::from_fn(|i| value.wrapping_add(31u8.wrapping_mul(i as u8)));
+            let expected = lanes.iter().enumerate().fold(0, |v, (i, &n)| v | (u32::from(n >= 15) << i));
+            assert_eq!(border_hits(&lanes), expected);
+        }
+    }
 
     const SIZE: (usize, usize) = (1080, 720);
 
@@ -859,6 +994,40 @@ mod tests {
         }
         let edges = body_edges(&frame, size, [Some(chest), None]).unwrap();
         assert_eq!((edges.right, edges.right_top), (2463, 1));
+    }
+
+    #[test]
+    fn moving_glow_does_not_change_the_rail_with_or_without_a_banner() {
+        let size = (2560, 1440);
+        let bounds = [Some(RectI { x: 1398, y: 52, w: 537, h: 964 }), None];
+        let mut pixels = vec![0; size.0 * size.1 * 4];
+        let mut fill = |start: usize, end: usize, rgb: [u8; 3]| {
+            for y in start..end {
+                for x in 1400..1934 {
+                    let i = 4 * (y * size.0 + x);
+                    pixels[i..i+3].copy_from_slice(&rgb);
+                }
+            }
+        };
+        fill(242, 250, [73, 76, 64]);
+        fill(250, 251, [34, 39, 19]);
+        for banner in [false, true] {
+            for phase in 0..8 {
+                for y in 205..370 {
+                    for x in 1400..1934 {
+                        let i = 4 * (y * size.0 + x);
+                        if y < 239 && banner {
+                            pixels[i..i+3].fill(156);
+                        } else if y > 250 || (banner && y == 250) {
+                            let g = 120 + ((x + y + phase * 25) % 72) as u8;
+                            pixels[i..i+3].copy_from_slice(&[g - 12, g, 38]);
+                        }
+                    }
+                }
+                let edge = body_edges(&pixels, size, bounds).unwrap();
+                assert_eq!((edge.left_top, edge.right_top), (242, 242));
+            }
+        }
     }
 
     #[test]

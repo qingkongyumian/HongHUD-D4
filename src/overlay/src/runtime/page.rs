@@ -19,14 +19,13 @@ use std::time::Instant;
 pub(crate) struct Page {
     pub mode: WorkMode,
     pub current: MatchResult,
-    pub skill_drawer: Option<crate::matcher::RectI>,
+    pub skill_drawer: Option<crate::skill_progress::drawer::Drawer>,
     pub was_dragging: bool,
     pub drag_settle: DragSettle,
     pub equipment_pointer: Option<(i32, i32)>,
     pub paragon_view: Option<paragon::ParagonView>,
     pub expertise_view: Option<expertise::View>,
     pub warplan_view: Option<warplan::WarplanView>,
-    pub warplan_departure: Option<(Option<String>, Instant)>,
     pub panels: Feedback,
     pub assignment_reader: Reader,
     pub affix_help_until: Option<Instant>,
@@ -48,6 +47,37 @@ pub(crate) enum Boundary {
 }
 
 impl Page {
+    // An input handoff need not change WorkMode. Revoke results before
+    // polling workers or reading panels, including on a return to the same slot.
+    pub(crate) fn input_changed(
+        &mut self,
+        jobs: &mut Jobs,
+        pace: &mut CapturePace,
+        now: Instant,
+        within_panel: bool,
+    ) {
+        jobs.cards.revoke_input();
+        self.affix_help_until = None;
+        self.equipment_pointer = None;
+        self.was_dragging = false;
+        self.drag_settle = DragSettle::default();
+        if self.mode == WorkMode::SkillCandidate {
+            jobs.skills.reset();
+            if let Some(matcher) = &mut jobs.matcher {
+                matcher.reset();
+            }
+            self.current = MatchResult::idle(0.0);
+        }
+        // Fullscreen pickers own their gate history. Only invalidate a
+        // sidebar handoff, not a move into the attachment dialog.
+        if within_panel && self.mode == WorkMode::Paragon {
+            jobs.paragon.clear();
+            self.paragon_view = None;
+        }
+        pace.wake();
+        pace.activity(now, self.mode.capture_scene());
+    }
+
     pub(crate) fn reset(
         &mut self,
         boundary: Boundary,
@@ -83,6 +113,38 @@ impl Page {
 }
 
 #[test]
+fn input_handoff_revokes_pointer_and_jobs_without_leaving_the_page() {
+    let dir = std::path::Path::new("../../data");
+    let mut jobs = Jobs {
+        matcher: None,
+        skills: SkillSearch::new().unwrap(),
+        paragon: paragon::ParagonGuide::new(dir),
+        cards: AffixScanner::new(dir, false),
+        warplan_trace: None,
+    };
+    let now = Instant::now();
+    for mode in [WorkMode::Equipment, WorkMode::Talisman, WorkMode::Paragon, WorkMode::SkillCandidate] {
+        let mut pace = CapturePace::default();
+        pace.equipment_hover(now);
+        let mut page = Page {
+            mode,
+            equipment_pointer: Some((45, 80)),
+            was_dragging: true,
+            affix_help_until: Some(now),
+            ..Default::default()
+        };
+        page.current.locked = mode == WorkMode::SkillCandidate;
+        page.paragon_view = (mode == WorkMode::Paragon).then(Default::default);
+        page.input_changed(&mut jobs, &mut pace, now, true);
+        assert_eq!(page.mode, mode);
+        assert!(!page.was_dragging && !page.current.locked);
+        assert!(page.paragon_view.is_none() && page.equipment_pointer.is_none());
+        assert!(page.affix_help_until.is_none() && pace.equipment_hover_started().is_none());
+        assert!(pace.ready(now));
+    }
+}
+
+#[test]
 fn invalidation_clears_all_page_outputs_and_retains_workers() {
     let dir = std::path::Path::new("../../data");
     let mut jobs = Jobs {
@@ -104,18 +166,17 @@ fn invalidation_clears_all_page_outputs_and_retains_workers() {
         let mut page = Page {
             mode: WorkMode::Paragon,
             paragon_view: Some(Default::default()),
-            warplan_departure: Some((None, now)),
             equipment_pointer: Some((45, 80)),
             was_dragging: true,
             affix_help_until: Some(now),
             ..Default::default()
         };
         page.current.locked = true;
-        page.panels.hover_x = Some(1);
+        page.panels.cards[0] = crate::affix::CardStatus::Reading;
         page.invalidate(boundary, &mut jobs, &mut pace);
         assert_eq!(page.mode, expected);
         assert!(!page.current.locked && !page.was_dragging);
-        assert!(page.warplan_departure.is_none() && page.paragon_view.is_none());
+        assert!(page.paragon_view.is_none());
         assert!(page.equipment_pointer.is_none() && page.affix_help_until.is_none());
         assert_eq!(page.panels, Feedback::default());
         assert!(jobs.cards.views().iter().all(Option::is_none));
