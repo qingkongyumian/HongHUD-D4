@@ -29,8 +29,8 @@ foreach ($id in $catalog.icons.PSObject.Properties.Value) {
 $samples = Get-Content "$root/test/baselines/mercenary-11.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $ids = $samples.plans | ForEach-Object { [regex]::Escape($_.bd) }
 $guide = '(?<![A-Za-z0-9])(' + ($ids -join '|') + ')(?![A-Za-z0-9])'
-$local = '(?i)[a-z]:[\\/]+(Users|Documents and Settings)[\\/]|[\\/]\.local[\\/]|[\\/]target[\\/]debug[\\/]'
-$paths = @($root, $env:USERPROFILE, $env:CARGO_HOME, $env:RUSTUP_HOME) | Where-Object { $_ }
+$local = '(?i)[a-z]:[\\/]+(Users|Documents and Settings)[\\/]|[\\/](?:home[\\/][^\\/]+|Users[\\/][^\\/]+|root)[\\/]\.local[\\/]|[\\/]target[\\/]debug[\\/]'
+$paths = @($root, $env:USERPROFILE, $env:CARGO_HOME, $env:RUSTUP_HOME, $HOME) | Where-Object { $_ }
 function Test-LocalContent([string]$text) {
     if ($text -cmatch $guide -or $text -match $local) { return $true }
     foreach ($path in $paths) {
