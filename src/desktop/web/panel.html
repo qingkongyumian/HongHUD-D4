@@ -9,12 +9,14 @@
 </head>
 <body>
 <header class="brandbar">
-  <button id="shelf-toggle" class="quiet" aria-controls="shelf" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>攻略库</button>
-  <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"><small>洪哥暗黑4助手</small></div></div>
+  <div class="brand-left">
+    <button id="shelf-toggle" class="quiet" aria-controls="shelf" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>攻略库</button>
+    <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"><small>洪哥暗黑4助手</small></div></div>
+  </div>
   <button id="boss-btn" aria-haspopup="dialog" aria-controls="boss-dialog" title="查看世界 Boss 时间表和提醒设置">
     <img id="boss-icon" alt=""><span>世界 Boss <em>倒计时</em></span><strong id="boss-clock">--:--:--</strong>
   </button>
-  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><button class="secondary" id="advisor-btn" aria-haspopup="dialog" aria-controls="advisor-dialog"><span id="advisor-dot" class="record-dot" hidden></span>我的配装 · AI诊断</button><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
+  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><button type="button" class="ai-toggle-btn" id="advisor-btn" aria-pressed="false" title="展开/收起右侧 AI 配装诊断副屏 (Ctrl+Shift+A)"><span id="advisor-dot" class="record-dot" hidden></span>✦ AI 诊断</button><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
 </header>
 <div id="update-message" role="status" hidden></div>
 <div class="workspace">
@@ -91,15 +93,215 @@
     </div>
     <div id="reader" role="tabpanel" aria-labelledby="tab-gear">
       <div class="section-heading"><h2 id="list-title"></h2><button id="gear-key" aria-haspopup="dialog" aria-controls="gear-legend">图标与颜色</button><span id="context-hint"></span>
-        <div id="gear-modes" hidden><button id="overview" aria-pressed="true">角色总览</button><button id="compare" aria-pressed="false">词条对照</button></div>
+        <div id="gear-modes" hidden><button id="overview" aria-pressed="true">角色总览</button><button id="compare" aria-pressed="false">词条对照</button><button type="button" id="actual-lens" class="lens-actual" aria-pressed="false">✦ 我的实穿 <span id="adv-lens-badge" class="adv-lens-badge" hidden></span></button></div>
       </div>
       <p id="class-hint" hidden></p>
       <div id="atlas" hidden></div>
       <div class="gear-grid"><div id="slots"></div><div id="detail-host"></div><aside id="talisman" aria-label="护身符" hidden></aside></div>
+      <div id="adv-actual-stage" class="adv-paperdoll-stage" hidden>
+        <div class="adv-stage-banner">
+          <div class="adv-stage-selected">
+            <span id="adv-banner-sev" class="adv-sev-pill ok">就绪</span>
+            <strong id="adv-banner-title">点击任意部位查看实穿详情</strong>
+            <span id="adv-banner-sub">录制时切回游戏按 C 悬停已穿装备即可自动采集</span>
+          </div>
+          <div class="adv-stage-actions">
+            <button type="button" class="adv-btn-mini" id="advisor-swap-rings">互换左右戒指</button>
+            <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-add-slot">手动编辑/新增</button>
+          </div>
+        </div>
+        <div class="adv-doll-col left" id="adv-doll-left" aria-label="防具部位"></div>
+        <div class="adv-center-aura">
+          <div class="adv-center-callout">
+            <span>实穿完成度</span>
+            <strong id="adv-aura-stat">0%</strong>
+          </div>
+        </div>
+        <div class="adv-doll-col right" id="adv-doll-right" aria-label="饰品与武器部位"></div>
+        <div class="adv-stage-dock" id="adv-stage-dock" hidden>
+          <div class="adv-hotbar-group" id="adv-hotbar-wrap" hidden>
+            <span class="adv-dock-title">Active Skill Loadout</span>
+            <div class="adv-hotbar-slots" id="adv-hotbar-slots"></div>
+          </div>
+          <div class="adv-relic-mini-wrap" id="adv-relic-wrap" hidden>
+            <div class="adv-relic-mini" id="adv-relic-mini" aria-label="护身符阵"></div>
+            <div class="adv-relic-copy">
+              <strong id="adv-relic-title">护身符阵</strong>
+              <span>悬停查看符文</span>
+            </div>
+          </div>
+        </div>
+      </div>
       <p id="empty" class="surface" hidden></p>
     </div>
   </section>
+  <div id="adv-inspector-overlay" class="adv-inspector-overlay" hidden>
+    <div class="adv-inspector-sheet" role="dialog" aria-label="原地精审对比与校准">
+      <div class="adv-insp-head">
+        <h3 id="adv-insp-title">◈ 原地精审对比</h3>
+        <button type="button" class="adv-btn-iron adv-btn-sm" id="adv-insp-close">✕ 收起</button>
+      </div>
+      <div id="adv-d4-card-host"></div>
+      <div class="adv-forge-ledger">
+        <div class="adv-forge-panel">
+          <h4><span>实穿 vs 攻略词条对照</span><span id="adv-inspect-sev" class="adv-sev-pill ok">就绪</span></h4>
+          <div id="adv-diff-host" class="adv-diff-table"></div>
+          <div class="adv-forge-actions">
+            <button type="button" class="adv-btn-blood adv-btn-sm" id="adv-single-codex">⚡ AI 单件深诊</button>
+            <button type="button" class="adv-btn-iron adv-btn-sm" id="adv-quick-lock">🔓 锁定此部位</button>
+          </div>
+        </div>
+        <div id="advisor-slot-editor" class="adv-forge-panel adv-editor" hidden>
+          <h4><span>手动校准装备信息</span></h4>
+          <div class="advisor-editor-grid">
+            <label>部位<select id="edit-slot-key"></select></label>
+            <label>品质<select id="edit-slot-rarity"><option>神话暗金</option><option>先祖暗金</option><option>暗金</option><option>先祖传奇</option><option>传奇</option><option>稀有</option><option>魔法</option><option>普通</option></select></label>
+            <label>装备/威能名<input id="edit-slot-name" type="text" placeholder="例如：无限法衣"></label>
+            <label>物品强度<input id="edit-slot-power" type="number" min="0" max="2000" placeholder="900"></label>
+          </div>
+          <label class="check-option"><input id="edit-slot-locked" type="checkbox">锁定该部位（防止录制覆盖）</label>
+          <label>词缀列表（每行一条，格式：词缀名 数值）<textarea id="edit-slot-affixes" rows="4" placeholder="生命上限 +1200&#10;冷却时间缩减 +8.0%"></textarea></label>
+          <label>威能/暗金效果（可选）<textarea id="edit-slot-aspect" rows="2"></textarea></label>
+          <div class="advisor-editor-actions">
+            <button type="button" class="adv-btn-blood adv-btn-sm" id="edit-slot-save">保存部位</button>
+            <button type="button" class="adv-btn-ghost" id="edit-slot-delete">删除该部位</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </main>
+<aside id="advisor-companion" class="adv-companion collapsed" aria-label="AI 配装诊断副屏">
+  <div class="adv-comp-inner">
+    <div class="adv-oracle-head">
+      <div class="adv-oracle-row-top">
+        <div class="adv-oracle-title">
+          <h2>✦ AI 诊断</h2>
+          <button type="button" class="adv-engine-pill" id="adv-engine-pill" title="点击管理本机与 WSL AI Agent"><span class="adv-live-dot" id="adv-engine-dot"></span><span id="adv-engine-label">自动选择 · 本机 Agent</span> ▾</button>
+        </div>
+        <div class="adv-oracle-tools">
+          <button type="button" class="adv-btn-ghost" id="adv-ai-wide" aria-pressed="false" title="宽屏展开/还原">⤢</button>
+          <button type="button" class="adv-btn-ghost" id="advisor-view-preview" aria-pressed="false" title="预览与复制诊断包">📋</button>
+          <button type="button" class="adv-btn-ghost" id="adv-open-settings" title="AI 引擎与系统设置">⚙</button>
+          <button type="button" class="adv-btn-ghost" id="adv-ai-close" title="收起 AI 副屏">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="adv-capture-strip">
+      <select id="advisor-profile" class="adv-profile-select" aria-label="选择角色档案"></select>
+      <span class="adv-mini-gauge" title="配装完整度">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="#342a21" stroke-width="3"/><circle id="adv-mini-arc" cx="12" cy="12" r="9" fill="none" stroke="#f0b65e" stroke-width="3" stroke-dasharray="56.5" stroke-dashoffset="56.5" transform="rotate(-90 12 12)"/></svg>
+        <span id="adv-mini-score">0</span>
+      </span>
+      <button type="button" class="adv-btn-mini" id="advisor-record-gear" aria-pressed="false"><span class="adv-live-dot" id="adv-rec-dot"></span><span id="adv-rec-label">录装备</span></button>
+      <button type="button" class="adv-btn-mini" id="advisor-scan-pages" aria-pressed="false">◈ <span id="adv-scan-label">扫页</span></button>
+      <button type="button" class="adv-btn-mini" id="adv-pages-toggle" aria-pressed="false">角色页 <span class="adv-badge-cnt" id="adv-draft-badge" hidden>0</span></button>
+      <button type="button" class="adv-btn-mini" id="adv-profile-menu-btn" aria-pressed="false" title="管理角色档案">⋯</button>
+    </div>
+
+    <div id="adv-profile-menu" class="adv-profile-menu" hidden>
+      <button type="button" class="adv-btn-mini" id="advisor-new-profile">新建角色</button>
+      <button type="button" class="adv-btn-mini" id="advisor-rename-profile">重命名</button>
+      <button type="button" class="adv-btn-mini" id="advisor-delete-profile">删除角色</button>
+      <button type="button" class="adv-btn-mini" id="advisor-clear-profile">清空快照</button>
+      <button type="button" class="adv-btn-mini" id="advisor-scan-once">立即扫当前页</button>
+      <button type="button" class="adv-btn-mini" id="adv-open-actual-quick">切到「✦ 我的实穿」</button>
+    </div>
+
+    <div class="adv-target-bar">
+      <span id="advisor-target-info" class="adv-guide-line">对照攻略：未选择攻略方案</span>
+      <span id="advisor-rec-status" class="advisor-pill">未在录制</span>
+    </div>
+    <p id="advisor-toast" class="advisor-toast" role="status" hidden></p>
+
+    <div id="adv-pages-drawer" class="adv-pages-drawer" hidden>
+      <div id="adv-warplan-box" class="adv-constellation-box" hidden>
+        <div class="adv-constellation-head"><h4>当前攻略战争计划分支</h4></div>
+        <div id="adv-warplan-strip" class="adv-warplan-strip"></div>
+      </div>
+      <div class="advisor-subtabs" id="advisor-subtabs" aria-label="角色页分类">
+        <button type="button" data-kind="warplan" aria-pressed="true">战争计划</button>
+        <button type="button" data-kind="charms" aria-pressed="false">护身符</button>
+        <button type="button" data-kind="skills" aria-pressed="false">技能</button>
+        <button type="button" data-kind="paragon" aria-pressed="false">巅峰</button>
+        <button type="button" data-kind="mercenary" aria-pressed="false">佣兵</button>
+        <button type="button" data-kind="notes" aria-pressed="false">补充</button>
+      </div>
+      <div id="advisor-section-pane" class="adv-section-pane">
+        <div id="advisor-draft-box" class="advisor-draft" hidden>
+          <div class="section-heading"><strong>待核对的 OCR 草稿</strong><div class="advisor-draft-actions"><button type="button" class="adv-btn-blood adv-btn-sm" id="advisor-confirm-draft">确认追加</button><button type="button" class="adv-btn-ghost" id="advisor-discard-draft">丢弃</button></div></div>
+          <textarea id="advisor-draft-text" rows="4" placeholder="核对并删掉无关文字后点击确认追加"></textarea>
+        </div>
+        <label id="advisor-section-label" for="advisor-section-text">已确认内容（离开输入框自动保存）</label>
+        <textarea id="advisor-section-text" rows="4" placeholder="可在此核对自动采集的内容，或手动补充当前配置。"></textarea>
+      </div>
+    </div>
+
+    <div class="adv-progress-theater" id="adv-progress-theater">
+      <button type="button" class="adv-audit-ribbon" id="adv-audit-toggle" aria-expanded="false">
+        <span class="adv-audit-left">
+          <span class="adv-audit-badge" id="adv-audit-badge">● 待命</span>
+          <span id="adv-audit-summary">点击「✦ 一键诊断」查看实时进度</span>
+        </span>
+        <span class="adv-audit-timer"><span id="adv-audit-clock">00:00.0</span> <span id="adv-audit-caret">▾</span></span>
+      </button>
+      <div class="adv-theater-live" id="adv-theater-live" hidden>
+        <div class="adv-progress-track-row">
+          <div class="adv-progress-track"><div class="adv-progress-fill" id="adv-progress-fill"></div></div>
+          <strong class="adv-audit-timer" id="adv-live-pct">0%</strong>
+          <button type="button" class="adv-btn-ghost" id="advisor-cancel" hidden>⏹ 取消</button>
+        </div>
+        <div class="adv-stage-stepper" id="adv-stage-stepper"></div>
+        <div class="adv-trace-log" id="adv-trace-log" aria-live="polite"></div>
+      </div>
+    </div>
+
+    <div class="adv-oracle-scroll" id="adv-oracle-scroll">
+      <div class="advisor-output-bar">
+        <button type="button" class="adv-btn-mini" id="advisor-view-answer" aria-pressed="true">诊断视图</button>
+        <button type="button" class="adv-btn-mini" id="advisor-clear-history">清空对话</button>
+        <span id="advisor-status" class="advisor-hint" role="status"></span>
+      </div>
+      <div id="adv-answer-rich" class="adv-answer-rich" hidden></div>
+      <pre id="advisor-output" class="advisor-output">点击「录装备」后切回游戏按 C 悬停已穿装备，或直接点击「✦ 一键诊断 / 📋 诊断包」。</pre>
+      <div id="advisor-sources" class="advisor-sources" hidden></div>
+    </div>
+
+    <div class="adv-oracle-composer">
+      <div class="adv-oracle-row-sub">
+        <div class="adv-seg" aria-label="诊断速度">
+          <button type="button" id="adv-speed-fast" aria-pressed="true">⚡ 极速</button>
+          <button type="button" id="adv-speed-web" aria-pressed="false">🌐 联网</button>
+          <input id="advisor-web-search" type="checkbox" hidden>
+        </div>
+        <div class="adv-inline-selects">
+          <select id="advisor-detail" aria-label="资料深度">
+            <option value="summary">概览</option>
+            <option value="comparison" selected>对照</option>
+            <option value="evidence">证据</option>
+          </select>
+          <select id="advisor-focus" aria-label="聚焦范围">
+            <option value="full" selected>完整配装</option>
+            <option value="slot">指定部位</option>
+            <option value="warplan">战争计划</option>
+          </select>
+          <span id="advisor-focus-slot-wrap" hidden><select id="advisor-focus-slot" aria-label="目标部位"></select></span>
+          <button type="button" class="adv-btn-mini" id="advisor-api" title="使用已配置的 API 直连诊断">API</button>
+        </div>
+      </div>
+      <div class="adv-quick-chips" id="adv-quick-chips">
+        <button type="button" class="adv-quick-chip" data-q="当前最优先换哪件装备？">最优先换哪件？</button>
+        <button type="button" class="adv-quick-chip" data-q="词条重铸和精造顺序怎么安排？">词条精造顺序？</button>
+        <button type="button" class="adv-quick-chip" data-q="战争计划下一步应该点哪个节点？">战争计划下一步？</button>
+      </div>
+      <div class="adv-composer-row">
+        <textarea id="advisor-question" rows="2" placeholder="追问当前配装细节或直接点击诊断…"></textarea>
+        <button type="button" class="adv-btn-blood adv-send-btn" id="advisor-codex">✦ 一键 AI 诊断</button>
+      </div>
+    </div>
+  </div>
+</aside>
 </div>
 <dialog id="gear-legend" aria-labelledby="legend-title" class="surface">
   <form method="dialog" class="section-heading"><h2 id="legend-title"></h2><button class="quiet" id="legend-close">关闭</button></form>
@@ -141,137 +343,142 @@
     <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
 </dialog>
-<dialog id="advisor-dialog" class="surface" aria-labelledby="advisor-title">
-  <header class="advisor-head">
-    <div><h2 id="advisor-title">我的配装与 AI 诊断</h2><span id="advisor-rec-status" class="advisor-pill">未在录制</span></div>
-    <button type="button" class="quiet" id="advisor-close" aria-label="关闭">×</button>
-  </header>
-  <div class="advisor-toolbar">
-    <div class="advisor-profile-bar">
-      <select id="advisor-profile" aria-label="选择角色档案"></select>
-      <button type="button" class="quiet" id="advisor-new-profile">新建</button>
-      <button type="button" class="quiet" id="advisor-rename-profile">重命名</button>
-      <button type="button" class="quiet" id="advisor-delete-profile">删除</button>
-    </div>
-    <div class="advisor-capture-bar">
-      <button type="button" class="secondary" id="advisor-record-gear" aria-pressed="false">录制已穿装备</button>
-      <button type="button" class="secondary" id="advisor-scan-pages" aria-pressed="false">自动采集角色页 · 60秒</button>
-      <button type="button" class="quiet" id="advisor-scan-once">立即扫当前页</button>
-      <button type="button" class="quiet" id="advisor-clear-profile">清空角色</button>
-    </div>
+<dialog id="advisor-export-dialog" class="sanct-dialog" aria-labelledby="adv-export-title">
+  <div class="adv-dlg-head">
+    <h3 id="adv-export-title">📋 结构化 AI 诊断包</h3>
+    <button type="button" class="adv-btn-ghost" id="adv-export-close" aria-label="关闭">✕</button>
   </div>
-  <p id="advisor-toast" class="advisor-toast" role="status" hidden></p>
-  <div class="advisor-layout">
-    <section class="advisor-pane" aria-label="当前实穿与页面采集">
-      <div class="advisor-subtabs" id="advisor-subtabs" role="tablist">
-        <button type="button" data-kind="gear" aria-selected="true">实穿装备</button>
-        <button type="button" data-kind="charms" aria-selected="false">护身符</button>
-        <button type="button" data-kind="skills" aria-selected="false">技能</button>
-        <button type="button" data-kind="paragon" aria-selected="false">巅峰与雕文</button>
-        <button type="button" data-kind="warplan" aria-selected="false">战争计划</button>
-        <button type="button" data-kind="mercenary" aria-selected="false">佣兵与职业</button>
-        <button type="button" data-kind="notes" aria-selected="false">现状补充</button>
-      </div>
-      <div id="advisor-gear-pane">
-        <div class="advisor-gear-actions">
-          <button type="button" class="quiet" id="advisor-swap-rings">互换左右戒指</button>
-          <button type="button" class="quiet" id="advisor-add-slot">手动添加/编辑部位</button>
-        </div>
-        <div id="advisor-slots" class="advisor-slots"></div>
-        <div id="advisor-slot-editor" class="advisor-editor" hidden>
-          <div class="advisor-editor-grid">
-            <label>部位<select id="edit-slot-key"></select></label>
-            <label>品质<select id="edit-slot-rarity"><option>神话暗金</option><option>先祖暗金</option><option>暗金</option><option>先祖传奇</option><option>传奇</option><option>稀有</option><option>魔法</option><option>普通</option></select></label>
-            <label>装备/威能名<input id="edit-slot-name" type="text" placeholder="例如：主宰头"></label>
-            <label>物品强度<input id="edit-slot-power" type="number" min="0" max="2000" placeholder="900"></label>
-          </div>
-          <label class="check-option"><input id="edit-slot-locked" type="checkbox">锁定该部位（防止录制覆盖）</label>
-          <label>词缀列表（每行一条，格式：词缀名 数值）<textarea id="edit-slot-affixes" rows="4" placeholder="生命上限 +1200&#10;冷却时间缩减 +8.0%"></textarea></label>
-          <label>威能/暗金效果（可选）<textarea id="edit-slot-aspect" rows="2"></textarea></label>
-          <div class="advisor-editor-actions">
-            <button type="button" class="primary" id="edit-slot-save">保存部位</button>
-            <button type="button" class="quiet" id="edit-slot-delete">删除该部位</button>
-          </div>
-        </div>
-      </div>
-      <div id="advisor-section-pane" hidden>
-        <div id="advisor-draft-box" class="advisor-draft" hidden>
-          <div class="section-heading"><strong>待核对的 OCR 草稿</strong><div class="advisor-draft-actions"><button type="button" class="primary" id="advisor-confirm-draft">确认追加</button><button type="button" class="quiet" id="advisor-discard-draft">丢弃</button></div></div>
-          <textarea id="advisor-draft-text" rows="5" placeholder="核对并删掉无关文字后点击确认追加"></textarea>
-        </div>
-        <label id="advisor-section-label" for="advisor-section-text">已确认内容（离开输入框自动保存）</label>
-        <textarea id="advisor-section-text" rows="10" placeholder="可在此核对自动采集的内容，或手动补充当前配置。"></textarea>
-      </div>
-    </section>
-    <section class="advisor-pane" aria-label="一键发给 AI 诊断">
-      <div id="advisor-target-info" class="advisor-target">目标方案：未选择攻略</div>
-      <div class="advisor-controls">
-        <label>资料深度<select id="advisor-detail"><option value="summary">概览（省字数）</option><option value="comparison" selected>对照（推荐）</option><option value="evidence">证据（含 OCR 原文）</option></select></label>
-        <label>聚焦范围<select id="advisor-focus"><option value="full" selected>完整配装</option><option value="slot">仅指定部位</option><option value="warplan">仅战争计划</option></select></label>
-        <label id="advisor-focus-slot-wrap" hidden>目标部位<select id="advisor-focus-slot"></select></label>
-      </div>
-      <label for="advisor-question">本次提问（可选）</label>
-      <textarea id="advisor-question" rows="2" placeholder="例如：现在深坑 90 层输出不够，接下来优先换哪件装备、战争计划怎么点？"></textarea>
-      <div class="advisor-actions">
-        <button type="button" class="primary" id="advisor-copy">复制诊断包</button>
-        <button type="button" class="secondary" id="advisor-chatgpt">复制并打开 ChatGPT</button>
-        <button type="button" class="quiet" id="advisor-deepseek">DeepSeek</button>
-        <button type="button" class="quiet" id="advisor-gemini">Gemini</button>
-        <button type="button" class="secondary" id="advisor-codex">本机 Codex 诊断</button>
-        <button type="button" class="secondary" id="advisor-api">API 直连诊断</button>
-        <button type="button" class="quiet" id="advisor-cancel" hidden>取消</button>
-      </div>
-      <details id="advisor-api-box" class="advisor-api-box">
-        <summary>API 直连配置（OpenAI / DeepSeek / 兼容接口）</summary>
-        <div class="advisor-editor-grid">
-          <label>接口地址<input id="advisor-api-url" type="url" placeholder="https://api.openai.com/v1/chat/completions"></label>
-          <label>模型名<input id="advisor-api-model" type="text" placeholder="gpt-5.4"></label>
-        </div>
-        <label>API Key（仅存本机，留空保留已保存 Key）<input id="advisor-api-key" type="password" placeholder="sk-..."></label>
-        <div class="advisor-editor-actions"><span id="advisor-api-key-state" class="advisor-hint">未配置 Key</span><button type="button" class="secondary" id="advisor-save-api">保存配置</button></div>
-      </details>
-      <div class="advisor-output-bar">
-        <button type="button" class="quiet" id="advisor-view-answer" aria-pressed="true">诊断结果</button>
-        <button type="button" class="quiet" id="advisor-view-preview" aria-pressed="false">预览诊断包</button>
-        <button type="button" class="quiet" id="advisor-clear-history">清空对话</button>
-        <span id="advisor-status" class="advisor-hint" role="status"></span>
-      </div>
-      <pre id="advisor-output" class="advisor-output">点击「录制已穿装备」后切回游戏按 C 悬停装备，或直接点击「预览诊断包 / 复制诊断包」。</pre>
-      <div id="advisor-sources" class="advisor-sources" hidden></div>
-    </section>
+  <div class="adv-dlg-body">
+    <p class="adv-muted-xs">已整合当前实穿装备、目标攻略差异与高置信角色页，可一键复制发送至网页端 AI。</p>
+    <pre id="advisor-export-preview"></pre>
+  </div>
+  <div class="adv-dlg-foot">
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-chatgpt">复制并打开 ChatGPT</button>
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-deepseek">DeepSeek</button>
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-gemini">Gemini</button>
+    <button type="button" class="adv-btn-blood adv-btn-sm" id="advisor-copy">复制诊断包</button>
   </div>
 </dialog>
-<dialog id="settings" class="surface" aria-labelledby="settings-title">
-  <form method="dialog">
-    <div class="section-heading"><h2 id="settings-title">设置</h2><button class="quiet">关闭</button></div>
-    <label class="settings-select" for="game-language">攻略中的游戏数据
-      <select id="game-language" aria-describedby="game-language-help" disabled>
-        <option value="zhCN">简体中文</option>
-        <option value="enUS">English</option>
-      </select>
-    </label>
-    <p id="game-language-help" class="settings-detail">只影响助手内的游戏名称与描述。单语言内容保留原文，游戏高亮保持不变。</p>
-    <label class="check-option"><input id="always-show-details" type="checkbox" aria-describedby="details-help" checked disabled>一直显示装备词条对照</label>
-    <p id="details-help" class="settings-detail">默认开启。悬停装备时自动展开，移开后收起。关闭此项可用 F8 手动切换。</p>
-    <button type="button" class="quiet" id="settings-gear-key" aria-haspopup="dialog" aria-controls="gear-legend">查询装备图标与颜色</button>
-    <fieldset id="hellwyrm-options" disabled class="map-options" aria-describedby="hellwyrm-help">
-      <legend>地狱狂潮 · 蠕虫候选点</legend>
-      <div class="map-views">
-        <label class="check-option"><input id="hellwyrm-minimap" type="checkbox" disabled>小地图</label>
-        <label class="check-option"><input id="hellwyrm-world" type="checkbox" disabled>大地图</label>
+<div id="adv-hover-tip" hidden></div>
+<dialog id="settings" class="settings-suite" aria-labelledby="settings-title">
+  <form method="dialog" class="settings-shell">
+    <header class="settings-hero">
+      <div class="settings-hero-copy">
+        <span class="settings-eyebrow">SANCTUARY COMMAND · 系统偏好与引擎管理</span>
+        <h2 id="settings-title">设置</h2>
       </div>
-      <p id="hellwyrm-unavailable" class="settings-detail">内置地图数据缺失或损坏，请重新完整解压或修复安装后重启助手。</p>
-      <p hidden id="hellwyrm-help" class="settings-detail">金圈标出蠕虫候选点。视野内没有点时，小地图边缘的金色箭头指向最近的候选点。F9 控制地图和配装高亮。</p>
-    </fieldset>
-    <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
-    <label class="settings-select" for="diagnostics-max-mb">日志大小上限
-      <select id="diagnostics-max-mb" disabled>
-        <option value="1">1 MB</option><option value="2" selected>2 MB</option>
-        <option value="5">5 MB</option><option value="10">10 MB</option>
-      </select>
-    </label>
-    <p id="diagnostics-log" class="settings-detail">日志位置 <code id="diagnostics-log-path"></code></p>
-    <p id="settings-feedback" role="status" hidden></p>
+      <button type="submit" class="adv-btn-iron adv-btn-sm" id="settings-close" aria-label="关闭设置">✕ 关闭</button>
+    </header>
+    <div class="settings-layout">
+      <nav class="settings-rail" aria-label="设置分类">
+        <button type="button" class="settings-nav-btn" id="set-nav-ai" data-set-tab="ai" aria-pressed="false">
+          <span class="set-nav-ico">✦</span>
+          <span><strong>AI 引擎与 Agent</strong><small>本机 · WSL · API</small></span>
+        </button>
+        <button type="button" class="settings-nav-btn" id="set-nav-display" data-set-tab="display" aria-pressed="true">
+          <span class="set-nav-ico">⚔</span>
+          <span><strong>游戏显示与高亮</strong><small>语言 · 词条对照</small></span>
+        </button>
+        <button type="button" class="settings-nav-btn" id="set-nav-map" data-set-tab="map" aria-pressed="false">
+          <span class="set-nav-ico">◈</span>
+          <span><strong>地图与地狱狂潮</strong><small>蠕虫候选点</small></span>
+        </button>
+        <button type="button" class="settings-nav-btn" id="set-nav-diag" data-set-tab="diag" aria-pressed="false">
+          <span class="set-nav-ico">◎</span>
+          <span><strong>诊断日志与性能</strong><small>遥测 · 容量上限</small></span>
+        </button>
+        <div class="settings-rail-foot">
+          <span>所有配置仅保存于本机，不上传 API Key 或个人路径。</span>
+        </div>
+      </nav>
+      <div class="settings-stage">
+        <section id="set-pane-ai" class="set-pane" hidden aria-label="AI 引擎与本机 Agent 管理">
+          <div class="set-card set-agent-hero">
+            <div class="set-agent-hero-copy">
+              <strong id="adv-agent-summary">默认引擎：自动选择最优可用 Agent</strong>
+              <span id="adv-wsl-status" class="set-sub">正在准备检测本机与 WSL 环境…</span>
+            </div>
+            <button type="button" class="adv-btn-blood adv-btn-sm" id="adv-rescan-agents">⟳ 重新检测本机与 WSL</button>
+          </div>
+          <div class="set-filter-row" id="adv-agent-filters" aria-label="筛选运行环境">
+            <button type="button" class="adv-btn-mini" data-env="all" aria-pressed="true">全部</button>
+            <button type="button" class="adv-btn-mini" data-env="windows" aria-pressed="false">Windows 本机</button>
+            <button type="button" class="adv-btn-mini" data-env="wsl" aria-pressed="false">WSL 子系统</button>
+            <button type="button" class="adv-btn-mini" data-env="api" aria-pressed="false">API 直连</button>
+          </div>
+          <div id="adv-agent-cards" class="set-agent-grid"></div>
+          <p id="adv-agent-missing" class="settings-detail" hidden></p>
+          <div class="set-card">
+            <div class="set-card-head">
+              <h3>API 直连配置</h3>
+              <span class="set-pill-api">OpenAI / DeepSeek / 本地 Ollama</span>
+            </div>
+            <div class="advisor-editor-grid">
+              <label class="set-field">接口地址<input id="advisor-api-url" type="url" placeholder="https://api.openai.com/v1/chat/completions"></label>
+              <label class="set-field">模型名<input id="advisor-api-model" type="text" placeholder="gpt-5.4"></label>
+            </div>
+            <label class="set-field">API Key（仅存本机，留空保留已保存 Key）<input id="advisor-api-key" type="password" placeholder="sk-..."></label>
+            <div class="set-card-foot">
+              <span id="advisor-api-key-state" class="advisor-hint">未配置 Key</span>
+              <button type="button" class="adv-btn-blood adv-btn-sm" id="advisor-save-api">保存 API 配置</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="set-pane-display" class="set-pane" aria-label="游戏显示与高亮设置">
+          <div class="set-card">
+            <div class="set-card-head"><h3>数据语言与翻译</h3></div>
+            <label class="settings-select" for="game-language">攻略中的游戏数据
+              <select id="game-language" aria-describedby="game-language-help" disabled>
+                <option value="zhCN">简体中文</option>
+                <option value="enUS">English</option>
+              </select>
+            </label>
+            <p id="game-language-help" class="settings-detail">只影响助手内的游戏名称与描述。单语言内容保留原文，游戏高亮保持不变。</p>
+          </div>
+          <div class="set-card">
+            <div class="set-card-head"><h3>游戏内高亮与词条对照</h3></div>
+            <label class="check-option"><input id="always-show-details" type="checkbox" aria-describedby="details-help" checked disabled>一直显示装备词条对照</label>
+            <p id="details-help" class="settings-detail">默认开启。悬停装备时自动展开，移开后收起。关闭此项可用 F8 手动切换。</p>
+            <div class="set-card-foot">
+              <button type="button" class="adv-btn-iron adv-btn-sm" id="settings-gear-key" aria-haspopup="dialog" aria-controls="gear-legend">查询装备图标与颜色</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="set-pane-map" class="set-pane" hidden aria-label="地图与地狱狂潮设置">
+          <div class="set-card">
+            <fieldset id="hellwyrm-options" disabled class="map-options" aria-describedby="hellwyrm-help">
+              <legend>地狱狂潮 · 蠕虫候选点</legend>
+              <div class="map-views">
+                <label class="check-option"><input id="hellwyrm-minimap" type="checkbox" disabled>小地图</label>
+                <label class="check-option"><input id="hellwyrm-world" type="checkbox" disabled>大地图</label>
+              </div>
+              <p id="hellwyrm-unavailable" class="settings-detail">内置地图数据缺失或损坏，请重新完整解压或修复安装后重启助手。</p>
+              <p hidden id="hellwyrm-help" class="settings-detail">金圈标出蠕虫候选点。视野内没有点时，小地图边缘的金色箭头指向最近的候选点。F9 控制地图和配装高亮。</p>
+            </fieldset>
+          </div>
+        </section>
+
+        <section id="set-pane-diag" class="set-pane" hidden aria-label="诊断日志与性能设置">
+          <div class="set-card">
+            <div class="set-card-head"><h3>运行日志与性能遥测</h3></div>
+            <label class="check-option"><input id="diagnostics-enabled" type="checkbox" aria-describedby="diagnostics-log" disabled>记录诊断日志（含运行日志与性能）</label>
+            <label class="settings-select" for="diagnostics-max-mb">日志大小上限
+              <select id="diagnostics-max-mb" disabled>
+                <option value="1">1 MB</option><option value="2" selected>2 MB</option>
+                <option value="5">5 MB</option><option value="10">10 MB</option>
+              </select>
+            </label>
+            <p id="diagnostics-log" class="settings-detail">日志位置 <code id="diagnostics-log-path"></code></p>
+          </div>
+        </section>
+
+        <p id="settings-feedback" role="status" hidden></p>
+      </div>
+    </div>
+  </form>
+</dialog>
   </form>
 </dialog>
 <script>/* PANEL_JS */</script>

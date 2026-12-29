@@ -2243,9 +2243,22 @@ function gearMode(compare) {
   $('reader').dataset.mode = compare ? 'compare' : 'overview';
   $('overview').setAttribute('aria-pressed',String(!compare));
   $('compare').setAttribute('aria-pressed',String(compare));
+  if($('actual-lens')) $('actual-lens').setAttribute?.('aria-pressed','false');
+  if($('adv-actual-stage')) $('adv-actual-stage').hidden = true;
+}
+function enterActualLens() {
+  if(detail.dataset.grade){detail.remove();choices.gear=-1;choices.inlay=undefined;}
+  if($('reader')) $('reader').dataset.mode = 'actual';
+  $('overview')?.setAttribute?.('aria-pressed','false');
+  $('compare')?.setAttribute?.('aria-pressed','false');
+  $('actual-lens')?.setAttribute?.('aria-pressed','true');
+  if($('adv-actual-stage')) $('adv-actual-stage').hidden = false;
+  if($('empty')) $('empty').hidden = true;
+  if(typeof renderAdvisorPaperDoll === 'function') renderAdvisorPaperDoll();
 }
 $('overview').onclick = ()=>gearMode(false);
 $('compare').onclick = ()=>gearMode(true);
+if($('actual-lens')) $('actual-lens').onclick = ()=>enterActualLens();
 function browse(page) {
   detail.remove();
   popover.remove();
@@ -2446,7 +2459,35 @@ $('update-btn').onclick = () => {
   $('update-message').textContent = updateAction === 'install' ? '正在准备更新…' : '正在检查更新…';
   send({update:updateAction});
 };
-$('settings-btn').onclick = () => $('settings').showModal();
+let settingsTab = 'display';
+let advisorAgentEnvFilter = 'all';
+let advisorSelectedAgentId = 'auto';
+let advisorAgentReport = {agents:[], wslAvailable:false, wslDistros:[], note:''};
+let advisorApiMeta = {apiBaseUrl:'', apiModel:'gpt-5.4', hasApiKey:false};
+
+function switchSettingsTab(tab) {
+  settingsTab = tab || 'display';
+  for (const [id, key] of [['set-nav-ai','ai'],['set-nav-display','display'],['set-nav-map','map'],['set-nav-diag','diag']]) {
+    const b = $(id);
+    if (b) b.setAttribute?.('aria-pressed', String(key === settingsTab));
+  }
+  for (const [id, key] of [['set-pane-ai','ai'],['set-pane-display','display'],['set-pane-map','map'],['set-pane-diag','diag']]) {
+    const p = $(id);
+    if (p) p.hidden = key !== settingsTab;
+  }
+}
+function openSettings(tab) {
+  const next = tab || (advisorOpen ? 'ai' : 'display');
+  switchSettingsTab(next);
+  if (next === 'ai' && !advisorAgentReport.agents.length && !advisorAgentReport.note) {
+    send({advisor:'scanAgents'});
+  }
+  $('settings')?.showModal?.();
+}
+$('settings-btn').onclick = () => openSettings();
+for (const id of ['set-nav-ai','set-nav-display','set-nav-map','set-nav-diag']) {
+  if ($(id)) $(id).onclick = () => switchSettingsTab($(id).dataset?.setTab || 'display');
+}
 const detailsCheck = $('always-show-details');
 function gearHint() {
   return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
@@ -2603,9 +2644,11 @@ function openGearLegend() {
 }
 $('gear-key').onclick=$('settings-gear-key').onclick=openGearLegend;
 
-// Character snapshot capture & one-click AI diagnosis.
+// Character snapshot capture & one-click AI diagnosis (Scheme A · Sanctuary Grandmaster).
 let advisorData = {activeProfileId:'default', profiles:[], activeProfile:{id:'default', name:'默认角色', className:'', slots:{}, sections:{}}, drafts:{}, slotOrder:[], recordingGear:false, pageScanning:false, scanRemainingSec:0};
-let advisorTab = 'gear';
+let advisorShellMode = 'guide';
+let advisorLeftTab = 'doll';
+let advisorTab = 'warplan';
 let advisorSelectedSlot = '';
 let advisorViewMode = 'answer';
 let advisorLastAnswer = '';
@@ -2614,6 +2657,120 @@ let advisorLastPreview = '';
 let advisorHistory = [];
 let advisorLastContextKey = '';
 let advisorBusyState = false;
+let advisorBusyTimer = null;
+let advisorBusyStartedAt = 0;
+let advisorProgressLines = [];
+let advisorTraceEntries = [];
+let advisorStageIndex = 0;
+let advisorProgressPct = 0;
+let advisorAuditOpen = false;
+let advisorEmberStarted = false;
+let advisorEmberRaf = 0;
+let advisorToastTimer = null;
+
+const ADV_STAGES = ['启动引擎', '解析配装', '深度分析', '合成建议'];
+const ADV_CLASS_COLORS = {Barbarian:'#d96b43', Druid:'#8bbd5d', Necromancer:'#7dc4c2', Rogue:'#a989e8', Sorcerer:'#b464ff', Spiritborn:'#5ec99a', Paladin:'#f0c969', Warlock:'#d95e8a'};
+const ADV_LEFT_SLOTS = ['头盔', '胸甲', '手套', '裤子', '靴子'];
+const ADV_RIGHT_SLOTS = ['护符', '戒指一', '戒指二'];
+
+function advGradeKey(rarity, targetSrc) {
+  const r = String(rarity || '');
+  if (r.includes('神话') || r.toLowerCase().includes('mythic')) return 'mythic';
+  if (r.includes('暗金') || r.toLowerCase().includes('unique')) return 'unique';
+  if (r.includes('套装') || r.toLowerCase().includes('set')) return 'set';
+  if (r.includes('传奇') || r.toLowerCase().includes('legendary')) return 'legendary';
+  if (r.includes('稀有') || r.toLowerCase().includes('rare')) return 'rare';
+  if (r.includes('魔法') || r.toLowerCase().includes('magic')) return 'magic';
+  if (targetSrc) return itemGrade(targetSrc, build);
+  return 'common';
+}
+function advFormatClock(ms) {
+  const sec = Math.max(0, ms / 1000);
+  const mm = Math.floor(sec / 60);
+  const ss = (sec % 60).toFixed(1).padStart(4, '0');
+  return String(mm).padStart(2, '0') + ':' + ss;
+}
+function advSafeTarget(slotKey) {
+  try {
+    if (!build || !build.variants?.[variantIndex]) return null;
+    const v = variant();
+    const list = Array.isArray(v?.gearAffixes) ? v.gearAffixes : [];
+    const hit = list.find(it => it?.slot === slotKey);
+    if (!hit) return null;
+    const src = planItem(hit, v);
+    return {item:hit, src};
+  } catch {
+    return null;
+  }
+}
+function advSlotArt(slotKey, target) {
+  const src = target?.src;
+  const uniqueId = src?.type === 'uniqueItem' && artMeta?.unique?.[src.key];
+  if (uniqueId) return artUrl('uniqueItem-' + uniqueId);
+  const type = gearTypes[slotKey] || src?.itemType || 'Helm';
+  return artUrl('item-' + type);
+}
+function advSlotEval(slotKey, item, target) {
+  if (!item) {
+    return {sev: target ? 'p0' : 'ok', score: 0, label: target ? '待录入' : '空槽'};
+  }
+  if (item.is_partial) return {sev:'p1', score:64, label:'部分采集'};
+  const targetAffixes = target?.item?.affixes || [];
+  if (!targetAffixes.length) return {sev:'ok', score: item.item_power >= 900 ? 94 : 84, label: item.is_locked ? '已锁定' : '已录入'};
+  const actualText = (item.affixes || []).map(a => String(a?.name || a?.raw_text || '').toLowerCase()).join(' ');
+  let matched = 0;
+  for (const ta of targetAffixes) {
+    const label = String(ta?.label || ta?.name || ta?.key || '').trim();
+    const core = label.replace(/[+\-xX×\d.%（）()\s]/g, '');
+    if (core && actualText.includes(core.toLowerCase())) matched += 1;
+  }
+  const ratio = matched / Math.max(1, targetAffixes.length);
+  const score = Math.max(45, Math.min(99, Math.round(52 + ratio * 44 + (item.item_power >= 900 ? 3 : 0))));
+  if (score >= 86) return {sev:'ok', score, label:'契合'};
+  if (score >= 70) return {sev:'p1', score, label:'待优化'};
+  return {sev:'p0', score, label:'有缺口'};
+}
+function advResolveSlots() {
+  const slotsMap = advisorData.activeProfile?.slots || {};
+  const baseOrder = Array.isArray(advisorData.slotOrder) && advisorData.slotOrder.length
+    ? advisorData.slotOrder
+    : ['头盔','胸甲','手套','裤子','靴子','护符','戒指一','戒指二','魔杖','法器'];
+  const allKeys = [...new Set([...baseOrder, ...Object.keys(slotsMap)])];
+  const left = [];
+  const right = [];
+  for (const k of allKeys) {
+    if (ADV_LEFT_SLOTS.includes(k)) left.push(k);
+    else if (ADV_RIGHT_SLOTS.includes(k)) right.push(k);
+    else if (right.length < 5 || slotsMap[k] || advSafeTarget(k)) right.push(k);
+  }
+  return {allKeys, left, right: right.slice(0, 6)};
+}
+function advMakeImg(src, cls, alt='') {
+  const img = document.createElement('img');
+  if (cls) img.className = cls;
+  img.alt = alt;
+  if (src) img.src = src;
+  return img;
+}
+function advBindTip(el, title, body) {
+  const tip = $('adv-hover-tip');
+  if (!tip || !el?.addEventListener) return;
+  el.addEventListener('mouseenter', e => {
+    tip.replaceChildren(node('strong', title), node('span', body || ''));
+    tip.hidden = false;
+    advMoveTip(e);
+  });
+  el.addEventListener('mousemove', advMoveTip);
+  el.addEventListener('mouseleave', () => { tip.hidden = true; });
+}
+function advMoveTip(e) {
+  const tip = $('adv-hover-tip');
+  if (!tip?.style) return;
+  const x = Math.min((window.innerWidth || 1280) - 260, (e?.clientX || 0) + 14);
+  const y = Math.max(10, (e?.clientY || 0) - 68);
+  tip.style.left = x + 'px';
+  tip.style.top = y + 'px';
+}
 
 function advisorContextKey() {
   return [build?.bd||'', variantIndex, advisorData.activeProfileId||''].join('/');
@@ -2625,14 +2782,70 @@ function syncAdvisorTarget() {
     advisorLastContextKey = nextKey;
     advisorHistory = [];
   }
-  if (!info) return;
-  if (build) {
-    const vName = build.variants?.[variantIndex]?.name || ('方案 ' + (variantIndex + 1));
-    info.textContent = '目标方案：' + (build.title || build.bd) + ' · ' + vName;
-  } else {
-    info.textContent = '目标方案：未选择攻略（将基于实穿快照与通用建议诊断）';
+  if (info) {
+    if (build) {
+      const vName = build.variants?.[variantIndex]?.name || ('方案 ' + (variantIndex + 1));
+      info.textContent = '对照攻略：' + (build.title || build.bd) + ' · ' + vName;
+    } else {
+      info.textContent = '对照攻略：未选择攻略（将基于实穿快照与通用建议诊断）';
+    }
+  }
+  const cls = build?.class || advisorData.activeProfile?.className || 'Sorcerer';
+  const stage = $('adv-actual-stage');
+  if (stage?.style?.setProperty) {
+    stage.style.setProperty('--adv-portrait', 'url("' + artUrl('portrait-' + cls) + '")');
+    stage.style.setProperty('--adv-class-bg', 'url("' + artUrl('bg-' + cls) + '")');
+    stage.style.setProperty('--adv-class-color', ADV_CLASS_COLORS[cls] || '#b464ff');
   }
 }
+
+let advisorOpen = false;
+let advisorWide = false;
+let advisorPagesOpen = false;
+let advisorProfileMenuOpen = false;
+function setAdvisorOpen(open) {
+  advisorOpen = Boolean(open);
+  if (document.body?.dataset) document.body.dataset.ai = advisorOpen ? 'open' : 'closed';
+  if ($('advisor-companion')?.classList) $('advisor-companion').classList.toggle('collapsed', !advisorOpen);
+  if ($('advisor-btn')) $('advisor-btn').setAttribute?.('aria-pressed', String(advisorOpen));
+  if (advisorOpen) {
+    if (typeof drawer === 'function') drawer(false);
+    syncAdvisorTarget();
+    send({advisor:'state'});
+    renderAdvisorWorkspace();
+  }
+}
+function openAdvisorInspector(slotKey) {
+  advisorSelectedSlot = slotKey || advResolveSlots().allKeys[0] || '头盔';
+  if ($('adv-insp-title')) $('adv-insp-title').textContent = '◈ 原地精审对比 · ' + advisorSelectedSlot;
+  renderAdvisorInspect();
+  if ($('adv-inspector-overlay')) $('adv-inspector-overlay').hidden = false;
+  renderAdvisorPaperDoll();
+}
+function closeAdvisorInspector() {
+  if ($('adv-inspector-overlay')) $('adv-inspector-overlay').hidden = true;
+  renderAdvisorPaperDoll();
+}
+function setAdvisorShellMode(mode) {
+  setAdvisorOpen(mode === 'advisor');
+}
+function switchAdvisorLeftTab(tab) {
+  if (tab === 'pages') {
+    advisorPagesOpen = true;
+    if ($('adv-pages-drawer')) $('adv-pages-drawer').hidden = false;
+    if ($('adv-pages-toggle')) $('adv-pages-toggle').setAttribute?.('aria-pressed', 'true');
+    renderAdvisorTab();
+    renderAdvisorWarPlanStrip();
+    return;
+  }
+  if (tab === 'inspect') {
+    openAdvisorInspector(advisorSelectedSlot);
+    return;
+  }
+  if (build && typeof browse === 'function') browse('gear');
+  enterActualLens();
+}
+
 function advisorPayload(action, extra={}) {
   return {
     advisor: action,
@@ -2640,6 +2853,7 @@ function advisorPayload(action, extra={}) {
     focus: $('advisor-focus')?.value || 'full',
     focusSlot: $('advisor-focus-slot')?.value || advisorSelectedSlot || '',
     question: $('advisor-question')?.value || '',
+    webSearch: Boolean($('advisor-web-search')?.checked),
     history: advisorHistory.slice(-3),
     ...extra,
   };
@@ -2649,24 +2863,181 @@ function advisorToast(msg) {
   if (!el) return;
   el.textContent = msg || '';
   el.hidden = !msg;
+  if (typeof clearTimeout === 'function' && advisorToastTimer) clearTimeout(advisorToastTimer);
+  if (msg && typeof setTimeout === 'function') {
+    advisorToastTimer = setTimeout(() => { if (el.textContent === msg) el.hidden = true; }, 4000);
+  }
+}
+
+function renderAdvisorStepper(doneAll=false) {
+  const host = $('adv-stage-stepper');
+  if (!host || !host.replaceChildren) return;
+  host.replaceChildren(...ADV_STAGES.map((label, i) => {
+    const isDone = doneAll || i < advisorStageIndex;
+    const isActive = !doneAll && i === advisorStageIndex && advisorBusyState;
+    const cls = 'adv-stage-node' + (isDone ? ' done' : isActive ? ' active' : '');
+    const wrap = node('div', '', cls);
+    wrap.append?.(node('span', isDone ? '✓' : String(i + 1), 'adv-stage-orb'), node('span', label));
+    return wrap;
+  }));
+}
+function renderAdvisorTheater() {
+  const theater = $('adv-progress-theater');
+  if (theater?.classList) theater.classList.toggle('running', advisorBusyState);
+  if ($('adv-theater-live')) $('adv-theater-live').hidden = !advisorAuditOpen;
+  if ($('adv-audit-toggle')) $('adv-audit-toggle').setAttribute?.('aria-expanded', String(advisorAuditOpen));
+  if ($('adv-audit-caret')) $('adv-audit-caret').textContent = advisorAuditOpen ? '▴' : '▾';
+  if ($('adv-progress-fill')?.style) $('adv-progress-fill').style.width = advisorProgressPct + '%';
+  if ($('adv-live-pct')) $('adv-live-pct').textContent = Math.round(advisorProgressPct) + '%';
+  renderAdvisorStepper(!advisorBusyState && advisorProgressPct >= 100);
+  const log = $('adv-trace-log');
+  if (log) {
+    log.replaceChildren(...advisorTraceEntries.map(en => {
+      const row = node('div', '', 'adv-trace-line');
+      row.append(node('time', en.time), node('span', en.text));
+      return row;
+    }));
+    log.scrollTop = log.scrollHeight;
+  }
+}
+function advClassifyStage(line) {
+  const s = String(line || '').toLowerCase();
+  if (/输出|整理|完成|summary|done|final|结论/.test(s)) return {stage:3, pct:92};
+  if (/思考|分析|比对|检索|web|tool|reasoning|exec|patch|search/.test(s)) return {stage:2, pct:68};
+  if (/读取|配装|prompt|快照|装备|tokens|context|载入/.test(s)) return {stage:1, pct:42};
+  return {stage:0, pct:18};
+}
+function renderAdvisorBusyOutput() {
+  const out = $('advisor-output');
+  const elapsedMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
+  const elapsedSec = Math.floor(elapsedMs / 1000);
+  const header = '正在诊断…（已用 ' + elapsedSec + ' 秒）';
+  if ($('advisor-status')) $('advisor-status').textContent = header;
+  if ($('adv-audit-clock')) $('adv-audit-clock').textContent = advFormatClock(elapsedMs);
+  if ($('adv-audit-badge')) $('adv-audit-badge').textContent = '⟳ 正在诊断';
+  if ($('adv-audit-summary')) $('adv-audit-summary').textContent = advisorProgressLines[advisorProgressLines.length - 1] || '实时读取模型响应…';
+  if (advisorBusyState && advisorProgressPct < 90) {
+    advisorProgressPct = Math.min(90, advisorProgressPct + 0.6);
+  }
+  if (out && advisorBusyState && advisorViewMode === 'answer') {
+    out.dataset.busy = 'true';
+    out.hidden = false;
+    out.textContent = [header, '', ...advisorProgressLines].join('\n');
+  }
+  if ($('adv-answer-rich') && advisorBusyState) $('adv-answer-rich').hidden = true;
+  renderAdvisorTheater();
+}
+function advisorProgress(line) {
+  if (!line || !advisorBusyState) return;
+  if (advisorProgressLines[advisorProgressLines.length - 1] !== line) {
+    advisorProgressLines.push(line);
+    if (advisorProgressLines.length > 16) advisorProgressLines = advisorProgressLines.slice(-16);
+    const elapsedMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
+    advisorTraceEntries.push({time:advFormatClock(elapsedMs), text:line});
+    if (advisorTraceEntries.length > 30) advisorTraceEntries = advisorTraceEntries.slice(-30);
+    const cls = advClassifyStage(line);
+    if (cls.stage >= advisorStageIndex) advisorStageIndex = cls.stage;
+    if (cls.pct > advisorProgressPct) advisorProgressPct = cls.pct;
+  }
+  renderAdvisorBusyOutput();
 }
 function advisorBusy(busy, statusText='') {
   advisorBusyState = Boolean(busy);
+  if (advisorBusyTimer && typeof clearInterval === 'function') {
+    clearInterval(advisorBusyTimer);
+    advisorBusyTimer = null;
+  }
   if ($('advisor-cancel')) $('advisor-cancel').hidden = !busy;
   if ($('advisor-codex')) $('advisor-codex').disabled = busy;
   if ($('advisor-api')) $('advisor-api').disabled = busy;
-  if ($('advisor-status')) $('advisor-status').textContent = statusText;
+  if ($('adv-single-codex')) $('adv-single-codex').disabled = busy;
+  if ($('adv-send-followup')) $('adv-send-followup').disabled = busy;
+  if (busy) {
+    advisorViewMode = 'answer';
+    advisorAuditOpen = true;
+    advisorBusyStartedAt = Date.now();
+    advisorStageIndex = 0;
+    advisorProgressPct = 8;
+    advisorProgressLines = statusText ? [statusText] : ['正在启动诊断…'];
+    advisorTraceEntries = [{time:'00:00.0', text:advisorProgressLines[0]}];
+    if ($('advisor-view-answer')) $('advisor-view-answer').setAttribute?.('aria-pressed', 'true');
+    if ($('advisor-view-preview')) $('advisor-view-preview').setAttribute?.('aria-pressed', 'false');
+    if ($('advisor-sources')) $('advisor-sources').hidden = true;
+    advisorToast(statusText || '正在启动诊断…');
+    renderAdvisorBusyOutput();
+    if (typeof setInterval === 'function') {
+      advisorBusyTimer = setInterval(() => {
+        if (advisorBusyState) renderAdvisorBusyOutput();
+      }, 200);
+    }
+  } else {
+    const totalMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
+    advisorBusyStartedAt = 0;
+    if ($('advisor-output')) $('advisor-output').dataset.busy = 'false';
+    if ($('advisor-status')) $('advisor-status').textContent = statusText;
+    if (totalMs > 0 && $('adv-audit-clock')) $('adv-audit-clock').textContent = advFormatClock(totalMs);
+    if ($('adv-audit-badge')) $('adv-audit-badge').textContent = statusText.includes('失败') ? '✕ 诊断失败' : statusText.includes('取消') ? '⏹ 已取消' : '✓ 诊断完成';
+    if ($('adv-audit-summary') && statusText) {
+      $('adv-audit-summary').textContent = statusText + (totalMs > 0 ? (' · ' + (totalMs / 1000).toFixed(1) + 's · 点击展开轨迹') : '');
+    }
+    if (!statusText.includes('取消') && !statusText.includes('失败')) {
+      advisorStageIndex = 4;
+      advisorProgressPct = 100;
+    }
+    renderAdvisorTheater();
+    if (statusText) advisorToast(statusText);
+  }
 }
+
+function renderAdvisorRichAnswer(text) {
+  const host = $('adv-answer-rich');
+  if (!host) return false;
+  const raw = String(text || '').trim();
+  if (!raw) { host.hidden = true; host.replaceChildren(); return false; }
+  const blocks = raw.split(/\n(?=##?\s|【)/);
+  const cards = [];
+  for (const blk of blocks) {
+    const lines = blk.trim().split('\n');
+    const first = (lines[0] || '').trim();
+    const isHeading = /^(##?\s+|【)/.test(first);
+    const card = node('div', '', 'adv-md-card');
+    if (isHeading) {
+      card.append(node('h4', first.replace(/^##?\s+/, '')));
+      const body = lines.slice(1).join('\n').trim();
+      if (body) card.append(node('p', body));
+    } else {
+      card.append(node('p', blk.trim()));
+    }
+    cards.push(card);
+  }
+  host.replaceChildren(...cards);
+  host.hidden = false;
+  return true;
+}
+
 function renderAdvisorOutput() {
   const out = $('advisor-output');
+  const rich = $('adv-answer-rich');
   const srcHost = $('advisor-sources');
   if ($('advisor-view-answer')) $('advisor-view-answer').setAttribute?.('aria-pressed', String(advisorViewMode === 'answer'));
   if ($('advisor-view-preview')) $('advisor-view-preview').setAttribute?.('aria-pressed', String(advisorViewMode === 'preview'));
   if (out) {
+    if (advisorBusyState && advisorViewMode === 'answer') {
+      renderAdvisorBusyOutput();
+      return;
+    }
+    out.dataset.busy = 'false';
     if (advisorViewMode === 'preview') {
-      out.textContent = advisorLastPreview || '点击「预览诊断包」查看即将发送给 AI 的完整内容。';
+      if (rich) rich.hidden = true;
+      out.hidden = false;
+      out.textContent = advisorLastPreview || '点击「📋 诊断包」查看即将发送给 AI 的完整内容。';
+    } else if (advisorLastAnswer && renderAdvisorRichAnswer(advisorLastAnswer)) {
+      out.textContent = advisorLastAnswer;
+      out.hidden = true;
     } else {
-      out.textContent = advisorLastAnswer || '点击「录制已穿装备」后切回游戏按 C 悬停装备，或直接点击「预览诊断包 / 复制诊断包」。';
+      if (rich) rich.hidden = true;
+      out.hidden = false;
+      out.textContent = advisorLastAnswer || '点击「录制已穿装备」后切回游戏按 C 悬停装备，或直接点击「✦ 一键 Codex 诊断 / 📋 诊断包」。';
     }
   }
   if (srcHost) {
@@ -2683,8 +3054,13 @@ function renderAdvisorOutput() {
 }
 function advisorPreview(text) {
   advisorLastPreview = text || '';
-  advisorViewMode = 'preview';
-  renderAdvisorOutput();
+  if ($('advisor-export-preview')) $('advisor-export-preview').textContent = advisorLastPreview;
+  if ($('advisor-export-dialog')?.showModal && advisorOpen) {
+    $('advisor-export-dialog').showModal();
+  } else {
+    advisorViewMode = 'preview';
+    renderAdvisorOutput();
+  }
 }
 function advisorResult({ok, answer, sources=[]}) {
   advisorBusy(false, ok ? '诊断完成' : '诊断失败');
@@ -2698,11 +3074,359 @@ function advisorResult({ok, answer, sources=[]}) {
   advisorViewMode = 'answer';
   renderAdvisorOutput();
 }
-function advisorSettings({apiBaseUrl='', apiModel='', hasApiKey=false}) {
+function activeAgentLabel() {
+  const sel = advisorSelectedAgentId || 'auto';
+  if (sel === 'api') return 'API · ' + (advisorApiMeta.apiModel || '直连');
+  const agents = advisorAgentReport.agents || [];
+  if (sel !== 'auto') {
+    const hit = agents.find(a => a.id === sel);
+    if (hit) {
+      const env = hit.environment === 'wsl' ? ('WSL · ' + (hit.distro || 'Linux')) : 'Windows';
+      return env + ' · ' + hit.name;
+    }
+  }
+  const web = Boolean($('advisor-web-search')?.checked);
+  if (agents.length) {
+    const best = agents[0];
+    const env = best.environment === 'wsl' ? ('WSL · ' + (best.distro || 'Linux')) : 'Windows';
+    return '自动 · ' + env + ' ' + best.name + (web && best.supportsWebSearch ? ' (联网)' : '');
+  }
+  return web ? '自动选择 · 联网' : '自动选择 · 本机 Agent';
+}
+function syncAdvisorSpeedButtons() {
+  const web = Boolean($('advisor-web-search')?.checked);
+  if ($('adv-speed-fast')) $('adv-speed-fast').setAttribute?.('aria-pressed', String(!web));
+  if ($('adv-speed-web')) $('adv-speed-web').setAttribute?.('aria-pressed', String(web));
+  if ($('adv-engine-label')) $('adv-engine-label').textContent = activeAgentLabel();
+  if ($('advisor-codex')) {
+    $('advisor-codex').textContent = advisorSelectedAgentId === 'api' ? '✦ 一键 API 诊断' : '✦ 一键 AI 诊断';
+  }
+}
+function renderAdvisorAgents() {
+  const agents = advisorAgentReport.agents || [];
+  const host = $('adv-agent-cards');
+  const sum = $('adv-agent-summary');
+  const wslLine = $('adv-wsl-status');
+  const miss = $('adv-agent-missing');
+  const sel = advisorSelectedAgentId || 'auto';
+  if (sum) sum.textContent = '当前默认引擎：' + activeAgentLabel();
+  if (wslLine) {
+    const distros = advisorAgentReport.wslDistros || [];
+    wslLine.textContent = advisorAgentReport.wslAvailable
+      ? ('已检测到 WSL 发行版：' + (distros.length ? distros.join('、') : '无可用发行版') + ' · 共 ' + agents.length + ' 个可用 CLI Agent')
+      : (advisorAgentReport.note || '未检测到 WSL，仅扫描 Windows 本机 AI CLI。');
+  }
+  if (host) {
+    const cards = [];
+    const showCard = env => advisorAgentEnvFilter === 'all' || advisorAgentEnvFilter === env;
+    if (showCard('all') || advisorAgentEnvFilter === 'all') {
+      const autoCard = node('button', '', 'set-agent-card');
+      autoCard.type = 'button';
+      autoCard.setAttribute?.('aria-pressed', String(sel === 'auto'));
+      const top = node('div', '', 'set-agent-top');
+      top.append(node('strong', '自动选择最优 Agent'), node('span', 'AUTO', 'set-env-badge auto'));
+      const meta = node('div', '', 'set-agent-meta');
+      meta.append(node('span', '优先 Codex → Claude → Gemini'), node('span', sel === 'auto' ? '✓ 当前默认' : '设为默认', 'set-agent-state'));
+      autoCard.append(top, node('div', '自动从 Windows 本机与 WSL 中选取最快的可用引擎', 'set-agent-path'), meta);
+      autoCard.onclick = () => send({advisor:'selectAgent', agentId:'auto'});
+      cards.push(autoCard);
+    }
+    for (const a of agents) {
+      if (advisorAgentEnvFilter !== 'all' && advisorAgentEnvFilter !== a.environment) continue;
+      const card = node('button', '', 'set-agent-card');
+      card.type = 'button';
+      card.setAttribute?.('aria-pressed', String(sel === a.id));
+      const top = node('div', '', 'set-agent-top');
+      const envBadge = a.environment === 'wsl'
+        ? node('span', 'WSL · ' + (a.distro || 'Linux'), 'set-env-badge wsl')
+        : node('span', 'WINDOWS', 'set-env-badge windows');
+      top.append(node('strong', a.name), envBadge);
+      const pathEl = node('div', a.commandPath || '', 'set-agent-path');
+      pathEl.title = a.commandPath || '';
+      const meta = node('div', '', 'set-agent-meta');
+      meta.append(node('span', a.version || '已安装'), node('span', sel === a.id ? '✓ 当前默认' : '设为默认', 'set-agent-state'));
+      card.append(top, pathEl, meta);
+      card.onclick = () => send({advisor:'selectAgent', agentId:a.id});
+      cards.push(card);
+    }
+    if (advisorAgentEnvFilter === 'all' || advisorAgentEnvFilter === 'api') {
+      const apiCard = node('button', '', 'set-agent-card');
+      apiCard.type = 'button';
+      apiCard.setAttribute?.('aria-pressed', String(sel === 'api'));
+      const top = node('div', '', 'set-agent-top');
+      top.append(node('strong', '自定义 API 直连'), node('span', 'API', 'set-env-badge api'));
+      const meta = node('div', '', 'set-agent-meta');
+      meta.append(node('span', advisorApiMeta.hasApiKey ? '已保存 Key' : '需填写 Key'), node('span', sel === 'api' ? '✓ 当前默认' : '设为默认', 'set-agent-state'));
+      apiCard.append(top, node('div', advisorApiMeta.apiModel || 'gpt-5.4', 'set-agent-path'), meta);
+      apiCard.onclick = () => send({advisor:'selectAgent', agentId:'api'});
+      cards.push(apiCard);
+    }
+    host.replaceChildren(...cards);
+  }
+  if (miss) {
+    const installedKinds = new Set(agents.map(a => a.kind));
+    const missing = [['codex','Codex CLI'],['claude','Claude Code'],['gemini','Gemini CLI']]
+      .filter(([k]) => !installedKinds.has(k))
+      .map(([, label]) => label);
+    miss.hidden = !missing.length;
+    miss.textContent = missing.length ? ('尚未检测到：' + missing.join('、') + '（安装到 Windows PATH 或 WSL 后点击上方重新检测即可）。') : '';
+  }
+  syncAdvisorSpeedButtons();
+}
+function advisorAgents(report) {
+  if (!report) return;
+  advisorAgentReport = {
+    agents: Array.isArray(report.agents) ? report.agents : [],
+    wslAvailable: Boolean(report.wslAvailable),
+    wslDistros: Array.isArray(report.wslDistros) ? report.wslDistros : [],
+    note: report.note || '',
+  };
+  renderAdvisorAgents();
+}
+function advisorSettings({apiBaseUrl='', apiModel='', hasApiKey=false, selectedAgentId='auto'}) {
+  advisorApiMeta = {apiBaseUrl, apiModel, hasApiKey};
+  advisorSelectedAgentId = selectedAgentId || 'auto';
   if ($('advisor-api-url')) $('advisor-api-url').value = apiBaseUrl;
   if ($('advisor-api-model')) $('advisor-api-model').value = apiModel;
   if ($('advisor-api-key-state')) $('advisor-api-key-state').textContent = hasApiKey ? '已保存 API Key' : '未配置 Key';
+  renderAdvisorAgents();
 }
+
+function renderAdvisorMaturity() {
+  const slotsMap = advisorData.activeProfile?.slots || {};
+  const {allKeys} = advResolveSlots();
+  const totalSlots = Math.max(10, allKeys.length);
+  let captured = 0, partial = 0, sumScore = 0;
+  for (const k of allKeys) {
+    const item = slotsMap[k];
+    if (item) {
+      captured += 1;
+      if (item.is_partial) partial += 1;
+    }
+    sumScore += advSlotEval(k, item, advSafeTarget(k)).score;
+  }
+  const maturity = Math.min(99, Math.round(sumScore / Math.max(1, allKeys.length)));
+  const draftCount = Object.values(advisorData.drafts || {}).filter(Boolean).length;
+
+  if ($('adv-mini-score')) $('adv-mini-score').textContent = String(maturity);
+  if ($('adv-mini-arc')?.setAttribute) {
+    $('adv-mini-arc').setAttribute('stroke-dashoffset', (56.5 * (1 - maturity / 100)).toFixed(1));
+  }
+  if ($('adv-lens-badge')) {
+    const missing = Math.max(0, 10 - captured) + partial;
+    $('adv-lens-badge').hidden = missing === 0;
+    $('adv-lens-badge').textContent = String(missing);
+  }
+  if ($('adv-draft-badge')) {
+    $('adv-draft-badge').hidden = draftCount === 0;
+    $('adv-draft-badge').textContent = String(draftCount);
+  }
+  if ($('adv-aura-stat')) {
+    $('adv-aura-stat').textContent = '已录 ' + captured + ' / ' + totalSlots + ' · ' + maturity + '%';
+  }
+}
+
+function makeAdvisorSlotCard(slotKey) {
+  const item = advisorData.activeProfile?.slots?.[slotKey];
+  const target = advSafeTarget(slotKey);
+  const grade = advGradeKey(item?.rarity, target?.src);
+  const ev = advSlotEval(slotKey, item, target);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'adv-slot-card sev-' + ev.sev + (item ? '' : ' empty');
+  btn.dataset.slot = slotKey;
+  btn.setAttribute?.('aria-pressed', String(advisorSelectedSlot === slotKey));
+
+  const frame = node('span', '', 'adv-inv-frame');
+  frame.append(advMakeImg(artUrl('inventory-' + grade), 'inv-back'));
+  frame.append(advMakeImg(advSlotArt(slotKey, target), 'inv-art', item?.name || slotKey));
+  if (item?.affixes?.some(a => String(a?.raw_text || a?.name || '').includes('太古'))) {
+    frame.append(advMakeImg(artUrl('card-greater'), 'inv-ga', '太古'));
+  }
+
+  const info = node('span', '', 'adv-slot-info');
+  const top = node('span', '', 'adv-slot-top');
+  top.append(
+    node('span', slotKey + (item?.item_power ? (' · IP ' + item.item_power) : ''), 'adv-slot-label'),
+    node('span', item ? (ev.score + '%') : '—', 'adv-slot-score ' + ev.sev),
+  );
+  const nameText = item?.name || target?.item?.name || '未采集';
+  const nameEl = node('span', nameText, 'adv-slot-name ' + grade);
+  const sub = node('span', '', 'adv-slot-sub');
+  sub.append(node('span', ev.label, 'adv-slot-flag ' + ev.sev));
+  if (item?.is_locked) sub.append(node('span', '🔒 已锁'));
+  else if (item?.is_partial) sub.append(node('span', '待补全'));
+  else if (!item && target) sub.append(node('span', '目标'));
+
+  info.append(top, nameEl, sub);
+  btn.append(frame, info);
+  btn.onclick = () => {
+    openAdvisorInspector(slotKey);
+  };
+  return btn;
+}
+
+function renderAdvisorPaperDoll() {
+  const leftHost = $('adv-doll-left');
+  const rightHost = $('adv-doll-right');
+  const {allKeys, left, right} = advResolveSlots();
+  if (!advisorSelectedSlot || !allKeys.includes(advisorSelectedSlot)) {
+    advisorSelectedSlot = allKeys[0] || '头盔';
+  }
+  if (leftHost) leftHost.replaceChildren(...left.map(makeAdvisorSlotCard));
+  if (rightHost) rightHost.replaceChildren(...right.map(makeAdvisorSlotCard));
+
+  const cur = advisorData.activeProfile?.slots?.[advisorSelectedSlot];
+  const tgt = advSafeTarget(advisorSelectedSlot);
+  const ev = advSlotEval(advisorSelectedSlot, cur, tgt);
+  if ($('adv-banner-sev')) {
+    $('adv-banner-sev').className = 'adv-sev-pill ' + ev.sev;
+    $('adv-banner-sev').textContent = ev.label;
+  }
+  if ($('adv-banner-title')) {
+    $('adv-banner-title').textContent = advisorSelectedSlot + ' · ' + (cur?.name || tgt?.item?.name || '未采集');
+  }
+  if ($('adv-banner-sub')) {
+    $('adv-banner-sub').textContent = cur
+      ? ((cur.rarity || '未知品质') + (cur.item_power ? (' · 强度 ' + cur.item_power) : '') + ' · ' + (cur.affixes?.length || 0) + ' 条词缀')
+      : (tgt ? ('攻略推荐：' + tgt.item.name + '（悬停游戏内装备自动录入）') : '录制时切回游戏按 C 悬停已穿装备即可自动采集');
+  }
+  renderAdvisorDock();
+}
+
+function renderAdvisorDock() {
+  const dock = $('adv-stage-dock');
+  const hbWrap = $('adv-hotbar-wrap');
+  const hbHost = $('adv-hotbar-slots');
+  const relicWrap = $('adv-relic-wrap');
+  const relicHost = $('adv-relic-mini');
+  if (!dock) return;
+
+  let hasSkills = false;
+  let hasRelics = false;
+  try {
+    if (build && build.variants?.[variantIndex]) {
+      const v = variant();
+      const equip = Array.isArray(v?.source?.equipSkills) ? v.source.equipSkills : [];
+      if (equip.length && hbHost) {
+        const keycaps = ['1', '2', '3', '4', 'LMB', 'RMB'];
+        hbHost.replaceChildren(...equip.slice(0, 6).map((s, idx) => {
+          const btn = node('button', '', 'adv-skill-btn');
+          btn.type = 'button';
+          if (s.icon) btn.append(advMakeImg(artUrl('skill-' + s.icon), '', s.key || '技能'));
+          if (s.rank) btn.append(node('span', String(s.rank), 'rank'));
+          btn.append(node('kbd', keycaps[idx] || String(idx + 1)));
+          advBindTip(btn, (s.key || '技能') + (s.rank ? (' Lv.' + s.rank) : ''), '当前攻略技能栏配置');
+          return btn;
+        }));
+        hasSkills = true;
+      }
+      const model = typeof talismanModel === 'function' ? talismanModel(v, build) : null;
+      if (model?.slots?.length && relicHost) {
+        relicHost.replaceChildren(...model.slots.map((part, i) => {
+          const b = node('button', '', 'adv-relic-dot' + (i ? '' : ' center'));
+          b.type = 'button';
+          if (i && b.style) {
+            const rad = (i - 1) * Math.PI / 3;
+            b.style.left = (50 + 34.5 * Math.sin(rad)) + '%';
+            b.style.top = (50 - 34.5 * Math.cos(rad)) + '%';
+          }
+          if (part?.info?.icon) b.append(advMakeImg(artUrl('talisman-' + part.info.icon), '', part.name));
+          if (part) advBindTip(b, part.name, i ? '护身符' : '赫拉迪姆封印');
+          return b;
+        }));
+        if ($('adv-relic-title')) $('adv-relic-title').textContent = '护身符 · ' + model.slots.filter(Boolean).length + ' 槽已配';
+        hasRelics = true;
+      }
+    }
+  } catch {}
+  if (hbWrap) hbWrap.hidden = !hasSkills;
+  if (relicWrap) relicWrap.hidden = !hasRelics;
+  dock.hidden = !hasSkills && !hasRelics;
+}
+
+function renderAdvisorInspect() {
+  const slotKey = advisorSelectedSlot || advResolveSlots().allKeys[0] || '头盔';
+  const item = advisorData.activeProfile?.slots?.[slotKey];
+  const target = advSafeTarget(slotKey);
+  const grade = advGradeKey(item?.rarity, target?.src);
+  const ev = advSlotEval(slotKey, item, target);
+
+  const cardHost = $('adv-d4-card-host');
+  if (cardHost) {
+    const card = node('div', '', 'd4-card');
+    card.dataset.grade = grade;
+    card.append(node('div', (item ? '实穿' : '攻略目标') + ' · ' + slotKey, 'd4-card-titlebar'));
+    const body = node('div', '', 'd4-card-body');
+    const head = node('div', '', 'd4-head');
+    head.append(advMakeImg(advSlotArt(slotKey, target), 'd4-head-art', slotKey));
+    head.append(node('h3', item?.name || target?.item?.name || '尚未录入装备'));
+    head.append(node('div', item?.rarity || (target ? '攻略目标' : '空槽'), 'd4-type'));
+    head.append(node('div', item?.item_power ? ('物品强度：' + item.item_power) : (item ? '物品强度：待识别' : '请在游戏中按 C 悬停录制'), 'd4-power'));
+    body.append(head, node('div', '', 'd4-rule'));
+
+    const lines = item?.affixes?.length
+      ? item.affixes.map(a => ({txt:[a.name, a.value_text].filter(Boolean).join(' ') || a.raw_text || '', ga:String(a.raw_text || '').includes('太古')}))
+      : (target?.item?.affixes || []).map(a => ({txt:a.label || a.name || '', ga:false}));
+    if (lines.length) {
+      for (const ln of lines) {
+        const row = node('div', '', 'd4-affix-line' + (ln.ga ? ' ga' : ''));
+        row.append(advMakeImg(artUrl(ln.ga ? 'card-greater' : 'card-bullet')), node('span', ln.txt));
+        body.append(row);
+      }
+    } else {
+      body.append(node('div', '暂无词缀记录，可右侧手动添加或开启录制。', 'd4-power'));
+    }
+    const aspects = item?.aspect_or_effect || [];
+    if (aspects.length) {
+      body.append(node('div', '', 'd4-rule'));
+      for (const asp of aspects) {
+        const row = node('div', '', 'd4-aspect');
+        row.append(advMakeImg(artUrl(grade === 'mythic' ? 'card-mythic' : 'card-legendary')), node('span', asp));
+        body.append(row);
+      }
+    }
+    card.append(body);
+    cardHost.replaceChildren(card);
+  }
+
+  if ($('adv-inspect-sev')) {
+    $('adv-inspect-sev').className = 'adv-sev-pill ' + ev.sev;
+    $('adv-inspect-sev').textContent = ev.label;
+  }
+  const diffHost = $('adv-diff-host');
+  if (diffHost) {
+    const rows = [];
+    const targets = target?.item?.affixes || [];
+    const actualText = (item?.affixes || []).map(a => String(a?.name || a?.raw_text || '').toLowerCase()).join(' ');
+    if (targets.length) {
+      for (const ta of targets) {
+        const label = String(ta?.label || ta?.name || '').trim();
+        const core = label.replace(/[+\-xX×\d.%（）()\s]/g, '');
+        const hit = item && core && actualText.includes(core.toLowerCase());
+        const r = node('div', '', 'adv-diff-row ' + (hit ? 'ok' : item ? 'warn' : 'bad'));
+        r.append(node('span', hit ? '✓' : item ? '!' : '×'), node('span', '目标：' + label), node('span', hit ? '已命中' : item ? '待确认' : '未录入'));
+        rows.push(r);
+      }
+    } else if (item?.affixes?.length) {
+      for (const a of item.affixes) {
+        const r = node('div', '', 'adv-diff-row ok');
+        r.append(node('span', '◆'), node('span', [a.name, a.value_text].filter(Boolean).join(' ') || a.raw_text || ''), node('span', '已记录'));
+        rows.push(r);
+      }
+    } else {
+      rows.push(node('div', '当前部位暂无目标或实穿词缀数据。', 'adv-muted-xs'));
+    }
+    diffHost.replaceChildren(...rows);
+  }
+  if ($('adv-quick-lock')) {
+    $('adv-quick-lock').textContent = item?.is_locked ? '🔒 已锁定（点击解锁）' : '🔓 锁定此部位';
+    $('adv-quick-lock').setAttribute?.('aria-pressed', String(Boolean(item?.is_locked)));
+  }
+  if ($('adv-single-codex')) $('adv-single-codex').textContent = '⚡ Codex 单件深诊「' + slotKey + '」';
+  renderAdvisorEditor(slotKey);
+}
+
 function renderAdvisorEditor(slotKey) {
   const editor = $('advisor-slot-editor');
   if (!editor) return;
@@ -2720,49 +3444,47 @@ function renderAdvisorEditor(slotKey) {
   }
   if ($('edit-slot-aspect')) $('edit-slot-aspect').value = (item?.aspect_or_effect || []).join('\n');
 }
-function renderAdvisorSlots() {
-  const host = $('advisor-slots');
-  if (!host) return;
-  const slots = advisorData.activeProfile?.slots || {};
-  const order = advisorData.slotOrder?.length ? advisorData.slotOrder : Object.keys(slots);
-  const rows = [];
-  for (const key of order) {
-    const item = slots[key];
-    const row = node('div', '', 'advisor-slot-row');
-    row.dataset.active = String(advisorSelectedSlot === key);
-    row.append(node('strong', key));
-    if (item) {
-      const label = [item.rarity, item.name || '未命名'].filter(Boolean).join(' · ') + (item.is_partial ? '（部分）' : '');
-      row.append(node('span', label));
-      row.append(node('span', item.item_power ? ('强度 ' + item.item_power) : '—', 'slot-meta'));
-      const lockBtn = node('button', item.is_locked ? '已锁' : '锁定', 'quiet');
-      lockBtn.type = 'button';
-      lockBtn.onclick = e => { e?.stopPropagation?.(); send({advisor:'toggleLock', slot:key}); };
-      row.append(lockBtn);
-    } else {
-      row.append(node('span', '未采集', 'slot-empty'), node('span', '', 'slot-meta'), node('span', ''));
-    }
-    row.onclick = () => { renderAdvisorEditor(key); renderAdvisorSlots(); };
-    rows.push(row);
-  }
-  host.replaceChildren(...rows);
+
+function renderAdvisorWarPlanStrip() {
+  const box = $('adv-warplan-box');
+  const host = $('adv-warplan-strip');
+  if (!box || !host) return;
+  const cat = build?.warplanCatalog;
+  if (!cat || typeof cat !== 'object') { box.hidden = true; return; }
+  const entries = Object.entries(cat).slice(0, 8);
+  if (!entries.length) { box.hidden = true; return; }
+  host.replaceChildren(...entries.map(([, w]) => {
+    const chip = node('div', '', 'adv-wp-chip');
+    if (w?.icon) chip.append(advMakeImg(artUrl('war-' + w.icon), '', w.name || ''));
+    const txt = node('span');
+    txt.append(node('b', w?.name || '分支'), node('small', '战争计划'));
+    chip.append(txt);
+    return chip;
+  }));
+  box.hidden = false;
 }
+
 function renderAdvisorTab() {
   const isGear = advisorTab === 'gear';
-  if ($('advisor-gear-pane')) $('advisor-gear-pane').hidden = !isGear;
-  if ($('advisor-section-pane')) $('advisor-section-pane').hidden = isGear;
   for (const btn of $('advisor-subtabs')?.children || []) {
-    btn.setAttribute?.('aria-selected', String(btn.dataset?.kind === advisorTab));
+    btn.setAttribute?.('aria-pressed', String(btn.dataset?.kind === advisorTab));
   }
-  if (isGear) {
-    renderAdvisorSlots();
-  } else {
+  if (!isGear) {
     const draft = advisorData.drafts?.[advisorTab] || '';
     if ($('advisor-draft-box')) $('advisor-draft-box').hidden = !draft;
     if ($('advisor-draft-text')) $('advisor-draft-text').value = draft;
     if ($('advisor-section-text')) $('advisor-section-text').value = advisorData.activeProfile?.sections?.[advisorTab] || '';
   }
 }
+
+function renderAdvisorWorkspace() {
+  renderAdvisorMaturity();
+  renderAdvisorPaperDoll();
+  if (advisorLeftTab === 'inspect') renderAdvisorInspect();
+  if (advisorLeftTab === 'pages') renderAdvisorWarPlanStrip();
+  renderAdvisorTab();
+}
+
 function advisorState(state) {
   if (!state) return;
   advisorData = state;
@@ -2770,6 +3492,7 @@ function advisorState(state) {
   const recording = Boolean(state.recordingGear);
   const scanning = Boolean(state.pageScanning);
   if ($('advisor-dot')) $('advisor-dot').hidden = !recording && !scanning;
+  if ($('adv-rec-dot')?.classList) $('adv-rec-dot').classList.toggle('recording', recording);
   if ($('advisor-rec-status')) {
     $('advisor-rec-status').dataset.on = String(recording || scanning);
     $('advisor-rec-status').textContent = recording && scanning
@@ -2778,14 +3501,11 @@ function advisorState(state) {
       : scanning ? '正在自动采集角色页 ' + (state.scanRemainingSec || 0) + 's'
       : '未在录制';
   }
-  if ($('advisor-record-gear')) {
-    $('advisor-record-gear').setAttribute?.('aria-pressed', String(recording));
-    $('advisor-record-gear').textContent = recording ? '停止录制装备' : '录制已穿装备';
-  }
-  if ($('advisor-scan-pages')) {
-    $('advisor-scan-pages').setAttribute?.('aria-pressed', String(scanning));
-    $('advisor-scan-pages').textContent = scanning ? ('停止自动采集（剩 ' + (state.scanRemainingSec || 0) + 's）') : '自动采集角色页 · 60秒';
-  }
+  if ($('advisor-record-gear')) $('advisor-record-gear').setAttribute?.('aria-pressed', String(recording));
+  if ($('adv-rec-label')) $('adv-rec-label').textContent = recording ? '停录' : '录装备';
+  if ($('advisor-scan-pages')) $('advisor-scan-pages').setAttribute?.('aria-pressed', String(scanning));
+  if ($('adv-scan-label')) $('adv-scan-label').textContent = scanning ? ((state.scanRemainingSec || 0) + 's') : '扫页';
+
   const profileSel = $('advisor-profile');
   if (profileSel && Array.isArray(state.profiles)) {
     profileSel.replaceChildren(...state.profiles.map(p => new Option(p.name + '（' + (p.slotCount || 0) + '件）', p.id)));
@@ -2798,15 +3518,97 @@ function advisorState(state) {
   if ($('advisor-focus-slot') && !$('advisor-focus-slot').children?.length) {
     $('advisor-focus-slot').replaceChildren(...order.map(k => new Option(k, k)));
   }
-  renderAdvisorTab();
-  if (advisorSelectedSlot) renderAdvisorEditor(advisorSelectedSlot);
+  renderAdvisorWorkspace();
 }
-if ($('advisor-btn')) $('advisor-btn').onclick = () => {
-  syncAdvisorTarget();
-  send({advisor:'state'});
-  $('advisor-dialog')?.showModal?.();
+
+function startAdvisorEmbers() {
+  if (advisorEmberStarted) return;
+  const canvas = $('advisor-embers');
+  if (!canvas?.getContext || typeof requestAnimationFrame !== 'function') return;
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  advisorEmberStarted = true;
+  const particles = Array.from({length:18}, () => ({
+    x: Math.random() * 1200, y: Math.random() * 800,
+    r: 0.8 + Math.random() * 1.6, vy: 0.16 + Math.random() * 0.36,
+    phase: Math.random() * Math.PI * 2, alpha: 0.16 + Math.random() * 0.35,
+  }));
+  const tick = () => {
+    if (advisorShellMode === 'advisor') {
+      const w = canvas.width = canvas.clientWidth || 1200;
+      const h = canvas.height = canvas.clientHeight || 720;
+      ctx.clearRect(0, 0, w, h);
+      for (const p of particles) {
+        p.phase += 0.02;
+        p.y -= p.vy;
+        p.x += Math.sin(p.phase) * 0.12;
+        if (p.y < -8) { p.y = h + 8; p.x = Math.random() * w; }
+        ctx.beginPath();
+        ctx.fillStyle = 'rgba(255,186,88,' + (p.alpha * (0.65 + 0.35 * Math.sin(p.phase))).toFixed(3) + ')';
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    advisorEmberRaf = requestAnimationFrame(tick);
+  };
+  advisorEmberRaf = requestAnimationFrame(tick);
+}
+
+if ($('advisor-btn')) $('advisor-btn').onclick = () => setAdvisorOpen(!advisorOpen);
+if ($('adv-ai-close')) $('adv-ai-close').onclick = () => setAdvisorOpen(false);
+if ($('adv-ai-wide')) $('adv-ai-wide').onclick = () => {
+  advisorWide = !advisorWide;
+  if ($('advisor-companion')?.classList) $('advisor-companion').classList.toggle('wide', advisorWide);
+  $('adv-ai-wide').setAttribute?.('aria-pressed', String(advisorWide));
 };
-if ($('advisor-close')) $('advisor-close').onclick = () => $('advisor-dialog')?.close?.();
+if ($('adv-insp-close')) $('adv-insp-close').onclick = closeAdvisorInspector;
+if ($('adv-pages-toggle')) $('adv-pages-toggle').onclick = () => {
+  advisorPagesOpen = !advisorPagesOpen;
+  if ($('adv-pages-drawer')) $('adv-pages-drawer').hidden = !advisorPagesOpen;
+  $('adv-pages-toggle').setAttribute?.('aria-pressed', String(advisorPagesOpen));
+  if (advisorPagesOpen) { renderAdvisorTab(); renderAdvisorWarPlanStrip(); }
+};
+if ($('adv-profile-menu-btn')) $('adv-profile-menu-btn').onclick = () => {
+  advisorProfileMenuOpen = !advisorProfileMenuOpen;
+  if ($('adv-profile-menu')) $('adv-profile-menu').hidden = !advisorProfileMenuOpen;
+  $('adv-profile-menu-btn').setAttribute?.('aria-pressed', String(advisorProfileMenuOpen));
+};
+if ($('adv-open-actual-quick')) $('adv-open-actual-quick').onclick = () => {
+  if (build && typeof browse === 'function') browse('gear');
+  enterActualLens();
+};
+if (document.addEventListener) {
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && $('adv-inspector-overlay') && !$('adv-inspector-overlay').hidden) {
+      closeAdvisorInspector();
+    }
+    if (e.ctrlKey && e.shiftKey && String(e.key).toLowerCase() === 'a') {
+      e.preventDefault?.();
+      setAdvisorOpen(!advisorOpen);
+    }
+  });
+}
+if ($('adv-audit-toggle')) $('adv-audit-toggle').onclick = () => { advisorAuditOpen = !advisorAuditOpen; renderAdvisorTheater(); };
+if ($('adv-speed-fast')) $('adv-speed-fast').onclick = () => { if ($('advisor-web-search')) $('advisor-web-search').checked = false; syncAdvisorSpeedButtons(); };
+if ($('adv-speed-web')) $('adv-speed-web').onclick = () => { if ($('advisor-web-search')) $('advisor-web-search').checked = true; syncAdvisorSpeedButtons(); };
+if ($('advisor-web-search')) $('advisor-web-search').onchange = syncAdvisorSpeedButtons;
+if ($('adv-open-settings')) $('adv-open-settings').onclick = () => openSettings('ai');
+if ($('adv-engine-pill')) $('adv-engine-pill').onclick = () => openSettings('ai');
+if ($('adv-rescan-agents')) $('adv-rescan-agents').onclick = () => {
+  if ($('adv-wsl-status')) $('adv-wsl-status').textContent = '正在扫描 Windows 本机与 WSL 发行版中的 AI CLI…';
+  send({advisor:'scanAgents'});
+};
+if ($('adv-agent-filters')) $('adv-agent-filters').onclick = e => {
+  const b = e.target?.closest?.('button[data-env]');
+  if (!b) return;
+  advisorAgentEnvFilter = b.dataset.env;
+  for (const child of $('adv-agent-filters')?.children || []) {
+    child.setAttribute?.('aria-pressed', String(child === b));
+  }
+  renderAdvisorAgents();
+};
+if ($('adv-export-close')) $('adv-export-close').onclick = () => $('advisor-export-dialog')?.close?.();
 if ($('advisor-profile')) $('advisor-profile').onchange = e => send({advisor:'selectProfile', id:e.target.value});
 if ($('advisor-new-profile')) $('advisor-new-profile').onclick = () => {
   const name = typeof prompt === 'function' ? prompt('新建角色档案名称：', '角色 ' + ((advisorData.profiles?.length || 1) + 1)) : '';
@@ -2828,13 +3630,24 @@ if ($('advisor-clear-profile')) $('advisor-clear-profile').onclick = () => {
   send({advisor:'clearProfile'});
 };
 if ($('advisor-subtabs')) $('advisor-subtabs').onclick = e => {
-  const btn = e?.target?.closest?.('button[data-kind]');
+  const btn = e.target?.closest?.('button[data-kind]');
   if (!btn) return;
   advisorTab = btn.dataset.kind;
   renderAdvisorTab();
 };
 if ($('advisor-swap-rings')) $('advisor-swap-rings').onclick = () => send({advisor:'swapSlots', left:'戒指一', right:'戒指二'});
-if ($('advisor-add-slot')) $('advisor-add-slot').onclick = () => renderAdvisorEditor(advisorSelectedSlot || advisorData.slotOrder?.[0] || '头盔');
+if ($('advisor-add-slot')) $('advisor-add-slot').onclick = () => openAdvisorInspector(advisorSelectedSlot || advisorData.slotOrder?.[0] || '头盔');
+if ($('adv-quick-lock')) $('adv-quick-lock').onclick = () => {
+  if (advisorSelectedSlot) send({advisor:'toggleLock', slot:advisorSelectedSlot});
+};
+if ($('adv-single-codex')) $('adv-single-codex').onclick = () => {
+  if ($('advisor-focus')) $('advisor-focus').value = 'slot';
+  if ($('advisor-focus-slot')) $('advisor-focus-slot').value = advisorSelectedSlot;
+  if ($('advisor-focus-slot-wrap')) $('advisor-focus-slot-wrap').hidden = false;
+  const web = Boolean($('advisor-web-search')?.checked);
+  advisorBusy(true, '正在单件深诊「' + advisorSelectedSlot + '」' + (web ? '（联网）' : '（极速）') + '…');
+  send(advisorPayload('runCodex', {focus:'slot', focusSlot:advisorSelectedSlot}));
+};
 if ($('edit-slot-key')) $('edit-slot-key').onchange = e => renderAdvisorEditor(e.target.value);
 if ($('edit-slot-save')) $('edit-slot-save').onclick = () => {
   const slotKey = $('edit-slot-key').value;
@@ -2881,8 +3694,23 @@ if ($('advisor-copy')) $('advisor-copy').onclick = () => send(advisorPayload('co
 if ($('advisor-chatgpt')) $('advisor-chatgpt').onclick = () => send(advisorPayload('openAi', {target:'chatgpt'}));
 if ($('advisor-deepseek')) $('advisor-deepseek').onclick = () => send(advisorPayload('openAi', {target:'deepseek'}));
 if ($('advisor-gemini')) $('advisor-gemini').onclick = () => send(advisorPayload('openAi', {target:'gemini'}));
-if ($('advisor-codex')) $('advisor-codex').onclick = () => send(advisorPayload('runCodex'));
-if ($('advisor-api')) $('advisor-api').onclick = () => send(advisorPayload('runApi'));
+const triggerAdvisorCodex = () => {
+  const web = Boolean($('advisor-web-search')?.checked);
+  advisorBusy(true, web ? '正在启动本机 Codex（联网检索模式，约 1–3 分钟）…' : '正在启动本机 Codex（快速模式）…');
+  send(advisorPayload('runCodex'));
+};
+if ($('advisor-codex')) $('advisor-codex').onclick = triggerAdvisorCodex;
+if ($('adv-send-followup')) $('adv-send-followup').onclick = triggerAdvisorCodex;
+if ($('adv-quick-chips')) $('adv-quick-chips').onclick = e => {
+  const chip = e.target?.closest?.('button[data-q]');
+  if (!chip || !$('advisor-question')) return;
+  $('advisor-question').value = chip.dataset.q;
+  triggerAdvisorCodex();
+};
+if ($('advisor-api')) $('advisor-api').onclick = () => {
+  advisorBusy(true, '正在请求配置的 AI API…');
+  send(advisorPayload('runApi'));
+};
 if ($('advisor-cancel')) $('advisor-cancel').onclick = () => send({advisor:'cancelAdvice'});
 if ($('advisor-save-api')) $('advisor-save-api').onclick = () => {
   send({advisor:'saveAiSettings', apiBaseUrl:$('advisor-api-url').value, apiModel:$('advisor-api-model').value, apiKey:$('advisor-api-key').value});
@@ -2894,6 +3722,10 @@ if ($('advisor-clear-history')) $('advisor-clear-history').onclick = () => {
   advisorHistory = [];
   advisorLastAnswer = '';
   advisorLastSources = [];
+  advisorTraceEntries = [];
+  advisorProgressPct = 0;
+  advisorStageIndex = 0;
   renderAdvisorOutput();
+  renderAdvisorTheater();
   advisorToast('已清空本轮对话上下文。');
 };

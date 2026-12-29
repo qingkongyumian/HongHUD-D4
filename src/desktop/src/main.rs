@@ -64,6 +64,11 @@ enum Action {
     Import(u64, String),
     Verification(u64),
     ImportProgress(u64, &'static str),
+    AgentsDetected(ai_advisor::AgentScanReport),
+    AdviceProgress {
+        ticket: u64,
+        line: String,
+    },
     AdviceDone {
         ticket: u64,
         ok: bool,
@@ -424,6 +429,7 @@ fn run() -> Result<()> {
     let mut characters = character_store::CharacterStoreManager::load(&home);
     let _ = characters.write_control(&engine.session);
     let mut ai_settings = ai_advisor::AiSettings::load(&home);
+    let mut detected_agents = ai_advisor::AgentScanReport::default();
     let mut advice_ticket = 0u64;
     let mut advice_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
     events.run(move |event,events,flow|{
@@ -478,6 +484,14 @@ fn run() -> Result<()> {
                     }
                 }
             }
+            Event::UserEvent(Action::AgentsDetected(report)) => {
+                detected_agents = report;
+                ui(&panel, &format!("advisorAgents({})", json!(&detected_agents)));
+            }
+            Event::UserEvent(Action::AdviceProgress { ticket, line }) => {
+                if ticket != advice_ticket { return; }
+                ui(&panel, &format!("advisorProgress({})", json!(line)));
+            }
             Event::UserEvent(Action::AdviceDone { ticket, ok, answer, sources }) => {
                 if ticket != advice_ticket { return; }
                 advice_cancel = None;
@@ -496,6 +510,7 @@ fn run() -> Result<()> {
                         focus: c["focus"].as_str().unwrap_or("full").to_owned(),
                         focus_slot: c["focusSlot"].as_str().map(str::to_owned),
                         question: c["question"].as_str().unwrap_or("").to_owned(),
+                        web_search: c["webSearch"].as_bool().unwrap_or(false),
                         history: serde_json::from_value(c["history"].clone()).unwrap_or_default(),
                     };
                     let current_opt = (!current.is_null()).then_some(&current);
@@ -504,6 +519,24 @@ fn run() -> Result<()> {
                         "state" => {
                             ui(&panel, &format!("advisorState({})", characters.ui_state()));
                             ui(&panel, &format!("advisorSettings({})", ai_settings.ui_state()));
+                            ui(&panel, &format!("advisorAgents({})", json!(&detected_agents)));
+                        }
+                        "scanAgents" => {
+                            ai_advisor::start_agent_scan(proxy.clone());
+                        }
+                        "selectAgent" => {
+                            let agent_id = cmd["agentId"].as_str().unwrap_or("auto").trim();
+                            let mut next = ai_settings.clone();
+                            next.selected_agent_id = if agent_id.is_empty() { "auto".to_owned() } else { agent_id.to_owned() };
+                            let msg = match next.save(&home) {
+                                Ok(()) => {
+                                    ai_settings = next;
+                                    "已更新默认 AI 诊断引擎。".to_owned()
+                                }
+                                Err(e) => e,
+                            };
+                            ui(&panel, &format!("advisorSettings({})", ai_settings.ui_state()));
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
                         }
                         "toggleRecording" => {
                             characters.recording_gear = cmd["on"].as_bool().unwrap_or(!characters.recording_gear);
@@ -656,14 +689,23 @@ fn run() -> Result<()> {
                             };
                             ui(&panel, &format!("advisorToast({})", json!(msg)));
                         }
-                        "runCodex" => {
+                        "runCodex" | "runSelectedAgent" => {
                             if let Some(old) = advice_cancel.take() { old.store(true, std::sync::atomic::Ordering::Relaxed); }
                             advice_ticket += 1;
                             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
                             advice_cancel = Some(std::sync::Arc::clone(&cancel));
-                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &prompt_opts(&cmd));
-                            ui(&panel, "advisorBusy(true, '正在调用本机 Codex 进行诊断，可收起窗口继续游戏…')");
-                            ai_advisor::start_codex(advice_ticket, prompt, cancel, proxy.clone());
+                            let opts = prompt_opts(&cmd);
+                            let prompt = ai_advisor::build_prompt(characters.active_profile(), current_opt, variant_idx, &opts);
+                            ui(&panel, "advisorBusy(true, '正在启动所选 AI 引擎进行诊断，可切回游戏继续…')");
+                            ai_advisor::start_agent(
+                                advice_ticket,
+                                ai_settings.clone(),
+                                detected_agents.agents.clone(),
+                                prompt,
+                                opts.web_search,
+                                cancel,
+                                proxy.clone(),
+                            );
                         }
                         "runApi" => {
                             if let Some(old) = advice_cancel.take() { old.store(true, std::sync::atomic::Ordering::Relaxed); }
@@ -757,6 +799,7 @@ fn run() -> Result<()> {
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
                     ui(&panel,&format!("advisorState({})",characters.ui_state()));
                     ui(&panel,&format!("advisorSettings({})",ai_settings.ui_state()));
+                    ai_advisor::start_agent_scan(proxy.clone());
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
                     }
