@@ -685,7 +685,7 @@ fn run_overlay(
                 session.publish_observed_gear(&character_snapshot::ObservedGearEvent {
                     seq: gear_seq,
                     captured_at_ms: character_snapshot::now_unix_ms(),
-                    game_class: class_tracker.confirmed().map(|c| c.id().to_owned()),
+                    game_class: observations.classes.confirmed().map(|c| c.id().to_owned()),
                     item,
                 });
             }
