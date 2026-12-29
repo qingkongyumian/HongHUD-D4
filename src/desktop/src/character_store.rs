@@ -18,6 +18,8 @@ pub struct CharacterStoreManager {
     pub recording_gear: bool,
     pub page_scan_until_ms: u64,
     pub scan_page_ticket: u64,
+    pub last_hovered_item: Option<EquippedItemSnapshot>,
+    pending_compare_item: Option<EquippedItemSnapshot>,
     last_gear_seq: u64,
     last_page_seq: u64,
     last_scan_error: Option<String>,
@@ -44,6 +46,8 @@ impl CharacterStoreManager {
             recording_gear: false,
             page_scan_until_ms: 0,
             scan_page_ticket: 0,
+            last_hovered_item: None,
+            pending_compare_item: None,
             last_gear_seq: 0,
             last_page_seq: 0,
             last_scan_error: None,
@@ -106,8 +110,14 @@ impl CharacterStoreManager {
                     self.last_gear_seq = event.seq;
                     let slot_hint = event.item.slot_key.clone();
                     let name_hint = event.item.name.clone();
-                    if self.ingest_gear(event) {
-                        note = Some(format!("已记录实穿装备：{slot_hint} · {name_hint}"));
+                    self.last_hovered_item = Some(event.item.clone());
+                    let was_recording = self.recording_gear;
+                    if was_recording {
+                        if self.ingest_gear(event) {
+                            note = Some(format!("已记录实穿装备：{slot_hint} · {name_hint}"));
+                        }
+                    } else {
+                        self.pending_compare_item = Some(event.item);
                     }
                 }
             }
@@ -146,6 +156,29 @@ impl CharacterStoreManager {
         }
 
         note
+    }
+
+    pub fn take_pending_compare(&mut self) -> Option<EquippedItemSnapshot> {
+        self.pending_compare_item.take()
+    }
+
+    pub fn equip_candidate(&mut self) -> Result<String, String> {
+        let Some(candidate) = self.last_hovered_item.clone() else {
+            return Err("没有可替换的候选装备。".into());
+        };
+        let slot_key = candidate.slot_key.clone();
+        if self
+            .active_profile()
+            .slots
+            .get(&slot_key)
+            .is_some_and(|cur| cur.is_locked)
+        {
+            return Err(format!("「{slot_key}」已锁定，请先解锁再替换。"));
+        }
+        let name = candidate.name.clone();
+        self.active_profile_mut().slots.insert(slot_key.clone(), candidate);
+        self.save().map_err(|e| format!("保存失败：{e}"))?;
+        Ok(format!("已将「{slot_key}」替换为：{name}"))
     }
 
     pub fn ingest_gear(&mut self, event: ObservedGearEvent) -> bool {

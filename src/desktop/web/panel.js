@@ -2464,14 +2464,49 @@ let advisorAgentEnvFilter = 'all';
 let advisorSelectedAgentId = 'auto';
 let advisorAgentReport = {agents:[], wslAvailable:false, wslDistros:[], note:''};
 let advisorApiMeta = {apiBaseUrl:'', apiModel:'gpt-5.4', hasApiKey:false};
+let advisorDiagReport = null;
+let advisorCompareVerdict = null;
 
+let appView = 'build';
+let appPrevView = 'build';
+let advisorStateReceived = false;
+let toolboxLoaded = false;
+let toolboxTab = 'enchant';
+let toolboxKnowledge = {cards:[], runes:[]};
+let toolboxBosses = [];
+let toolboxEnchantData = null;
+let toolboxCubeDomain = 'all';
+let toolboxRuneFilter = 'all';
+let aaState = {players:['我','队友 2','队友 3','队友 4'].map(n => ({name:n, pays:0})), turn:0, kills:0};
+
+if (document.body?.dataset && !document.body.dataset.view) document.body.dataset.view = 'build';
+function setAppView(view) {
+  const next = view || 'build';
+  if (next === 'settings' && appView !== 'settings') appPrevView = appView;
+  appView = next;
+  if (document.body?.dataset) document.body.dataset.view = next;
+  if (next !== 'build' && typeof drawer === 'function') drawer(false);
+  if ($('toolbox-view')) $('toolbox-view').hidden = next !== 'tools';
+  if ($('settings')) {
+    $('settings').hidden = next !== 'settings';
+    $('settings').open = next === 'settings';
+  }
+  for (const [id, v] of [['nav-build','build'],['nav-library','library'],['nav-tools','tools'],['settings-btn','settings']]) {
+    if ($(id)) $(id).setAttribute?.('aria-pressed', String(v === next));
+  }
+  if (next === 'tools' && !toolboxLoaded) {
+    toolboxLoaded = true;
+    send({advisor:'toolboxInit'});
+    requestEnchantPool();
+  }
+}
 function switchSettingsTab(tab) {
   settingsTab = tab || 'display';
-  for (const [id, key] of [['set-nav-ai','ai'],['set-nav-display','display'],['set-nav-map','map'],['set-nav-diag','diag']]) {
+  for (const [id, key] of [['set-nav-ai','ai'],['set-nav-display','display'],['set-nav-map','map'],['set-nav-diag','diag'],['set-nav-about','about']]) {
     const b = $(id);
     if (b) b.setAttribute?.('aria-pressed', String(key === settingsTab));
   }
-  for (const [id, key] of [['set-pane-ai','ai'],['set-pane-display','display'],['set-pane-map','map'],['set-pane-diag','diag']]) {
+  for (const [id, key] of [['set-pane-ai','ai'],['set-pane-display','display'],['set-pane-map','map'],['set-pane-diag','diag'],['set-pane-about','about']]) {
     const p = $(id);
     if (p) p.hidden = key !== settingsTab;
   }
@@ -2482,12 +2517,26 @@ function openSettings(tab) {
   if (next === 'ai' && !advisorAgentReport.agents.length && !advisorAgentReport.note) {
     send({advisor:'scanAgents'});
   }
-  $('settings')?.showModal?.();
+  setAppView('settings');
 }
-$('settings-btn').onclick = () => openSettings();
-for (const id of ['set-nav-ai','set-nav-display','set-nav-map','set-nav-diag']) {
+function closeSettings() {
+  if ($('settings')) {
+    $('settings').hidden = true;
+    $('settings').open = false;
+  }
+  setAppView(appPrevView === 'settings' ? 'build' : appPrevView);
+}
+$('settings-btn').onclick = () => {
+  if (appView === 'settings') closeSettings();
+  else openSettings();
+};
+if ($('settings-close')) $('settings-close').onclick = closeSettings;
+for (const id of ['set-nav-ai','set-nav-display','set-nav-map','set-nav-diag','set-nav-about']) {
   if ($(id)) $(id).onclick = () => switchSettingsTab($(id).dataset?.setTab || 'display');
 }
+if ($('nav-build')) $('nav-build').onclick = () => setAppView('build');
+if ($('nav-library')) $('nav-library').onclick = () => setAppView('library');
+if ($('nav-tools')) $('nav-tools').onclick = () => setAppView('tools');
 const detailsCheck = $('always-show-details');
 function gearHint() {
   return detailsCheck.checked ? 'Alt 切换同部位目标，装备词条对照自动展开' : 'Alt 切换同部位目标，F8 展开装备词条对照';
@@ -2710,7 +2759,90 @@ function advSlotArt(slotKey, target) {
   const type = gearTypes[slotKey] || src?.itemType || 'Helm';
   return artUrl('item-' + type);
 }
+function advisorDiagForSlot(slotKey) {
+  return advisorDiagReport?.slots?.find(s => s.slotKey === slotKey) || null;
+}
+function renderAdvisorLocalDiag() {
+  const host = $('adv-local-diag');
+  const bossEl = $('adv-boss-banner');
+  const gapsEl = $('adv-top-gaps');
+  if (!host) return;
+  const diag = advisorDiagReport;
+  const hasBoss = Boolean(diag?.priorityBoss);
+  const actions = Array.isArray(diag?.topActions) ? diag.topActions : [];
+  host.hidden = !hasBoss && !actions.length;
+  if (bossEl) {
+    bossEl.hidden = !hasBoss;
+    if (hasBoss) {
+      const b = diag.priorityBoss;
+      bossEl.replaceChildren(
+        node('strong', '⚑ 优先巢穴首领：' + b.bossName + '（' + (b.missingUniques || []).join('、') + '）'),
+        node('span', (b.location || '') + (b.materials ? (' · 门票：' + b.materials) : '')),
+      );
+    } else {
+      bossEl.replaceChildren();
+    }
+  }
+  if (gapsEl) {
+    gapsEl.replaceChildren(...actions.map(s => {
+      const btn = node('button', '', 'adv-gap-card ' + (s.status || ''));
+      btn.type = 'button';
+      const top = node('div', '', 'adv-gap-top');
+      top.append(node('strong', s.slotKey + ' · ' + s.statusLabel));
+      if (s.enchantPerRollPct != null) {
+        top.append(node('span', '单次 ≈ ' + s.enchantPerRollPct.toFixed(1) + '%', 'adv-gap-odds'));
+      } else {
+        top.append(node('span', s.matchPercent + '%', 'adv-gap-odds'));
+      }
+      btn.append(top, node('span', s.recommendedAction || '', 'adv-gap-action'));
+      btn.onclick = () => openAdvisorInspector(s.slotKey);
+      return btn;
+    }));
+  }
+}
+function advisorDiagnostics(report) {
+  advisorDiagReport = report || null;
+  renderAdvisorLocalDiag();
+  renderAdvisorMaturity();
+  renderAdvisorPaperDoll();
+  if ($('adv-inspector-overlay') && !$('adv-inspector-overlay').hidden) {
+    renderAdvisorInspect();
+  }
+}
+function renderAdvisorCompare() {
+  const card = $('adv-compare-card');
+  if (!card) return;
+  const v = advisorCompareVerdict;
+  card.hidden = !v;
+  if (!v) return;
+  if (card.classList) card.classList.toggle('keep-a', v.winner !== 'B');
+  if ($('adv-compare-headline')) $('adv-compare-headline').textContent = v.headline || '装备对比';
+  if ($('adv-compare-slot')) {
+    $('adv-compare-slot').className = 'adv-sev-pill ' + (v.winner === 'B' ? 'ok' : 'p1');
+    $('adv-compare-slot').textContent = v.slotKey || '部位';
+  }
+  if ($('adv-compare-detail')) $('adv-compare-detail').textContent = v.detail || '';
+  if ($('adv-compare-tip')) $('adv-compare-tip').textContent = v.enchantTip || '';
+  if ($('adv-equip-candidate')) {
+    $('adv-equip-candidate').disabled = Boolean(v.candidateLocked);
+    $('adv-equip-candidate').textContent = v.candidateLocked ? '当前部位已锁定' : '✓ 替换为新装备';
+  }
+}
+function advisorCompare(verdict) {
+  advisorCompareVerdict = verdict || null;
+  renderAdvisorCompare();
+  if (verdict && !advisorOpen) {
+    advisorToast('发现同部位新装备对比：' + (verdict.headline || verdict.slotKey));
+  }
+}
 function advSlotEval(slotKey, item, target) {
+  const diagSlot = advisorDiagForSlot(slotKey);
+  if (diagSlot) {
+    const sev = diagSlot.status === 'solid' ? 'ok'
+      : (diagSlot.status === 'critical_gap' || diagSlot.status === 'missing') ? 'p0'
+      : 'p1';
+    return {sev, score: diagSlot.matchPercent ?? 0, label: diagSlot.statusLabel || '待评'};
+  }
   if (!item) {
     return {sev: target ? 'p0' : 'ok', score: 0, label: target ? '待录入' : '空槽'};
   }
@@ -2790,7 +2922,20 @@ function syncAdvisorTarget() {
       info.textContent = '对照攻略：未选择攻略（将基于实穿快照与通用建议诊断）';
     }
   }
+  if ($('guide-pill-label')) {
+    if (build) {
+      const vName = build.variants?.[variantIndex]?.name || '';
+      $('guide-pill-label').textContent = (build.title || build.bd) + (vName ? (' · ' + vName) : '');
+    } else {
+      $('guide-pill-label').textContent = '切换攻略';
+    }
+  }
   const cls = build?.class || advisorData.activeProfile?.className || 'Sorcerer';
+  if ($('guide-pill-dot')?.style) {
+    const col = ADV_CLASS_COLORS[cls] || '#d9a75c';
+    $('guide-pill-dot').style.background = col;
+    $('guide-pill-dot').style.boxShadow = '0 0 7px ' + col;
+  }
   const stage = $('adv-actual-stage');
   if (stage?.style?.setProperty) {
     stage.style.setProperty('--adv-portrait', 'url("' + artUrl('portrait-' + cls) + '")');
@@ -2805,13 +2950,14 @@ let advisorPagesOpen = false;
 let advisorProfileMenuOpen = false;
 function setAdvisorOpen(open) {
   advisorOpen = Boolean(open);
+  if (advisorOpen && appView !== 'build') setAppView('build');
   if (document.body?.dataset) document.body.dataset.ai = advisorOpen ? 'open' : 'closed';
   if ($('advisor-companion')?.classList) $('advisor-companion').classList.toggle('collapsed', !advisorOpen);
   if ($('advisor-btn')) $('advisor-btn').setAttribute?.('aria-pressed', String(advisorOpen));
   if (advisorOpen) {
     if (typeof drawer === 'function') drawer(false);
     syncAdvisorTarget();
-    send({advisor:'state'});
+    if (!advisorStateReceived) send({advisor:'state'});
     renderAdvisorWorkspace();
   }
 }
@@ -2887,7 +3033,7 @@ function renderAdvisorTheater() {
   if ($('adv-theater-live')) $('adv-theater-live').hidden = !advisorAuditOpen;
   if ($('adv-audit-toggle')) $('adv-audit-toggle').setAttribute?.('aria-expanded', String(advisorAuditOpen));
   if ($('adv-audit-caret')) $('adv-audit-caret').textContent = advisorAuditOpen ? '▴' : '▾';
-  if ($('adv-progress-fill')?.style) $('adv-progress-fill').style.width = advisorProgressPct + '%';
+  if ($('adv-progress-fill')?.style) $('adv-progress-fill').style.transform = 'scaleX(' + (Math.max(0, Math.min(100, advisorProgressPct)) / 100).toFixed(3) + ')';
   if ($('adv-live-pct')) $('adv-live-pct').textContent = Math.round(advisorProgressPct) + '%';
   renderAdvisorStepper(!advisorBusyState && advisorProgressPct >= 100);
   const log = $('adv-trace-log');
@@ -2941,6 +3087,18 @@ function advisorProgress(line) {
   }
   renderAdvisorBusyOutput();
 }
+function tickAdvisorClock() {
+  if (!advisorBusyState) return;
+  const elapsedMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
+  const elapsedSec = Math.floor(elapsedMs / 1000);
+  if ($('advisor-status')) $('advisor-status').textContent = '正在诊断…（已用 ' + elapsedSec + ' 秒）';
+  if ($('adv-audit-clock')) $('adv-audit-clock').textContent = advFormatClock(elapsedMs);
+  if (advisorProgressPct < 90) {
+    advisorProgressPct = Math.min(90, advisorProgressPct + 0.6);
+    if ($('adv-progress-fill')?.style) $('adv-progress-fill').style.transform = 'scaleX(' + (advisorProgressPct / 100).toFixed(3) + ')';
+    if ($('adv-live-pct')) $('adv-live-pct').textContent = Math.round(advisorProgressPct) + '%';
+  }
+}
 function advisorBusy(busy, statusText='') {
   advisorBusyState = Boolean(busy);
   if (advisorBusyTimer && typeof clearInterval === 'function') {
@@ -2966,9 +3124,7 @@ function advisorBusy(busy, statusText='') {
     advisorToast(statusText || '正在启动诊断…');
     renderAdvisorBusyOutput();
     if (typeof setInterval === 'function') {
-      advisorBusyTimer = setInterval(() => {
-        if (advisorBusyState) renderAdvisorBusyOutput();
-      }, 200);
+      advisorBusyTimer = setInterval(tickAdvisorClock, 200);
     }
   } else {
     const totalMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
@@ -3063,7 +3219,16 @@ function advisorPreview(text) {
   }
 }
 function advisorResult({ok, answer, sources=[]}) {
+  const rawAnswer = String(answer || '').trim();
+  const elapsedMs = advisorBusyStartedAt ? Math.max(0, Date.now() - advisorBusyStartedAt) : 0;
+  if (!ok && rawAnswer) {
+    advisorTraceEntries.push({time:advFormatClock(elapsedMs), text:'错误：' + rawAnswer});
+    if (advisorTraceEntries.length > 30) advisorTraceEntries = advisorTraceEntries.slice(-30);
+  }
   advisorBusy(false, ok ? '诊断完成' : '诊断失败');
+  if (!ok && rawAnswer && $('adv-audit-summary')) {
+    $('adv-audit-summary').textContent = '诊断失败：' + rawAnswer.replace(/\s+/g, ' ').slice(0, 120);
+  }
   advisorLastAnswer = answer || '';
   advisorLastSources = Array.isArray(sources) ? sources : [];
   if (ok) {
@@ -3419,6 +3584,32 @@ function renderAdvisorInspect() {
     }
     diffHost.replaceChildren(...rows);
   }
+  const diagSlot = advisorDiagForSlot(slotKey);
+  const encBox = $('adv-enchant-box');
+  if (encBox) {
+    const showEnc = Boolean(diagSlot?.enchantTargetLine);
+    encBox.hidden = !showEnc;
+    if (showEnc) {
+      const oddsText = diagSlot.enchantPerRollPct != null
+        ? ('池共 ' + diagSlot.enchantPoolSize + ' 条 · 单次出货 ≈ ' + diagSlot.enchantPerRollPct.toFixed(1) + '%（期望约 ' + (diagSlot.enchantExpectedRolls || '?') + ' 次）')
+        : '点击查看目标词缀';
+      encBox.replaceChildren(
+        node('strong', '✦ 秘术师附魔建议：洗掉「' + diagSlot.enchantTargetLine + '」→ 追「' + (diagSlot.enchantDesiredAffix || '目标') + '」'),
+        node('span', oddsText),
+      );
+    }
+  }
+  const bossBox = $('adv-boss-box');
+  if (bossBox) {
+    const showBoss = Boolean(diagSlot?.bossName && (diagSlot.status === 'needs_unique_or_aspect' || diagSlot.status === 'missing' || diagSlot.status === 'critical_gap'));
+    bossBox.hidden = !showBoss;
+    if (showBoss) {
+      bossBox.replaceChildren(
+        node('strong', '⚑ 定向掉落首领：' + diagSlot.bossName),
+        node('span', (diagSlot.bossLocation || '') + (diagSlot.bossMaterials ? (' · 门票：' + diagSlot.bossMaterials) : '')),
+      );
+    }
+  }
   if ($('adv-quick-lock')) {
     $('adv-quick-lock').textContent = item?.is_locked ? '🔒 已锁定（点击解锁）' : '🔓 锁定此部位';
     $('adv-quick-lock').setAttribute?.('aria-pressed', String(Boolean(item?.is_locked)));
@@ -3487,6 +3678,7 @@ function renderAdvisorWorkspace() {
 
 function advisorState(state) {
   if (!state) return;
+  advisorStateReceived = true;
   advisorData = state;
   syncAdvisorTarget();
   const recording = Boolean(state.recordingGear);
@@ -3555,6 +3747,15 @@ function startAdvisorEmbers() {
   advisorEmberRaf = requestAnimationFrame(tick);
 }
 
+if ($('adv-equip-candidate')) $('adv-equip-candidate').onclick = () => {
+  send({advisor:'equipCandidate'});
+  advisorCompareVerdict = null;
+  renderAdvisorCompare();
+};
+if ($('adv-dismiss-compare')) $('adv-dismiss-compare').onclick = () => {
+  advisorCompareVerdict = null;
+  renderAdvisorCompare();
+};
 if ($('advisor-btn')) $('advisor-btn').onclick = () => setAdvisorOpen(!advisorOpen);
 if ($('adv-ai-close')) $('adv-ai-close').onclick = () => setAdvisorOpen(false);
 if ($('adv-ai-wide')) $('adv-ai-wide').onclick = () => {
@@ -3578,14 +3779,209 @@ if ($('adv-open-actual-quick')) $('adv-open-actual-quick').onclick = () => {
   if (build && typeof browse === 'function') browse('gear');
   enterActualLens();
 };
+// ============================================================================
+// ENDGAME TOOLBOX (Human + AI Single Source of Truth)
+// ============================================================================
+function loadAaState() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = localStorage.getItem('honghud_aa_party_v1');
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.players) && parsed.players.length === 4) {
+      aaState = {players:parsed.players, turn:Number(parsed.turn) || 0, kills:Number(parsed.kills) || 0};
+    }
+  } catch {}
+}
+function saveAaState() {
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem('honghud_aa_party_v1', JSON.stringify(aaState)); } catch {}
+}
+function makeKnowledgeCardEl(c) {
+  const card = node('div', '', 'tb-kcard');
+  const head = node('div', '', 'tb-kcard-head');
+  head.append(node('h4', c.title || ''), node('span', (c.season || 'S16') + (c.verifiedAt ? (' · ' + c.verifiedAt) : ''), 'tb-kcard-meta'));
+  card.append(head);
+  if (c.summary) card.append(node('p', c.summary, 'tb-kcard-sum'));
+  if (Array.isArray(c.steps) && c.steps.length) {
+    const ul = node('ul');
+    for (const s of c.steps) ul.append(node('li', s));
+    card.append(ul);
+  }
+  if (c.avoid) card.append(node('div', '避坑：' + c.avoid, 'tb-kcard-avoid'));
+  return card;
+}
+function renderToolboxEnchantRules() {
+  const host = $('tb-enc-rules');
+  if (!host) return;
+  const rules = (toolboxKnowledge.cards || []).filter(c => c.domain === 'crafting');
+  host.replaceChildren(...rules.map(makeKnowledgeCardEl));
+}
+function renderToolboxEnchantTable() {
+  const body = $('tb-enc-tbody');
+  const kpis = $('tb-enc-kpis');
+  const data = toolboxEnchantData;
+  if (!data || !body) return;
+  const q = ($('tb-enc-search')?.value || '').trim().toLowerCase();
+  const list = (data.affixes || []).filter(a => !q || String(a.label || '').toLowerCase().includes(q));
+  if (kpis) {
+    const k1 = node('div', '', 'tb-kpi'); k1.append(node('span', '词缀池总数'), node('strong', String(data.poolSize || 0)));
+    const k2 = node('div', '', 'tb-kpi'); k2.append(node('span', '总权重基数'), node('strong', String(data.totalWeight || 0)));
+    const k3 = node('div', '', 'tb-kpi'); k3.append(node('span', '当前筛选匹配'), node('strong', String(list.length)));
+    kpis.replaceChildren(k1, k2, k3);
+  }
+  body.replaceChildren(...list.map(a => {
+    const tr = node('tr');
+    const td1 = node('td', a.label || a.key || '');
+    const td2 = node('td', String(a.weight ?? 0));
+    const td3 = node('td');
+    const bar = node('span', '', 'tb-prob-bar');
+    if (bar.style) bar.style.width = Math.max(8, Math.min(120, Number(a.perRollPct || 0) * 8)) + 'px';
+    td3.append(bar, node('span', Number(a.perRollPct || 0).toFixed(1) + '%'));
+    const td4 = node('td', '≈ ' + (a.expectedRolls || 1) + ' 次');
+    tr.append(td1, td2, td3, td4);
+    return tr;
+  }));
+}
+function requestEnchantPool() {
+  const cls = $('tb-enc-class')?.value || build?.class || 'Sorcerer';
+  const itemType = $('tb-enc-slot')?.value || 'Ring';
+  send({advisor:'enchantPool', className:cls, itemType});
+}
+function renderToolboxBosses() {
+  const host = $('tb-boss-grid');
+  if (!host) return;
+  const q = ($('tb-boss-search')?.value || '').trim().toLowerCase();
+  const rows = (toolboxBosses || []).filter(b => {
+    if (!q) return true;
+    const dropText = (b.drops || []).map(d => (d.name || '') + ' ' + (d.key || '')).join(' ');
+    return (String(b.name || '') + ' ' + String(b.location || '') + ' ' + String(b.materials || '') + ' ' + String(b.ticketSource || '') + ' ' + dropText).toLowerCase().includes(q);
+  });
+  host.replaceChildren(...rows.map(b => {
+    const card = node('div', '', 'tb-boss-card');
+    card.append(node('h4', b.name || b.english || '首领'));
+    if (b.location) card.append(node('div', b.location, 'tb-boss-loc'));
+    if (b.materials) card.append(node('span', b.materials, 'tb-boss-mat'));
+    if (b.ticketSource) card.append(node('div', '门票来源：' + b.ticketSource, 'tb-boss-ticket'));
+    const drops = node('div', '', 'tb-drop-chips');
+    for (const d of b.drops || []) drops.append(node('span', d.name || d.key || '', 'tb-drop-chip'));
+    card.append(drops);
+    return card;
+  }));
+}
+function renderToolboxAA() {
+  if ($('tb-aa-round')) $('tb-aa-round').textContent = '第 ' + (Math.floor(aaState.kills / 4) + 1) + ' 轮';
+  if ($('tb-aa-kills')) $('tb-aa-kills').textContent = String(aaState.kills);
+  const host = $('tb-aa-seats');
+  if (!host) return;
+  host.replaceChildren(...aaState.players.map((p, i) => {
+    const row = node('div', '', 'tb-aa-seat' + (i === aaState.turn ? ' active' : ''));
+    row.append(node('strong', (i === aaState.turn ? '▶ ' : '') + p.name), node('span', '已出票 ' + p.pays + ' 次'));
+    return row;
+  }));
+}
+function renderToolboxKnowledge() {
+  const host = $('tb-knowledge-grid');
+  if (!host) return;
+  const rows = (toolboxKnowledge.cards || []).filter(c => toolboxCubeDomain === 'all' || c.domain === toolboxCubeDomain);
+  host.replaceChildren(...rows.map(makeKnowledgeCardEl));
+}
+function renderToolboxRunes() {
+  const host = $('tb-rune-grid');
+  if (!host) return;
+  const rows = (toolboxKnowledge.runes || []).filter(r => toolboxRuneFilter === 'all' || r.action === toolboxRuneFilter);
+  host.replaceChildren(...rows.map(r => {
+    const isKeep = r.action === 'keep';
+    const card = node('div', '', 'tb-rune-card ' + (isKeep ? 'keep' : 'safe'));
+    const top = node('div', '', 'tb-rune-top');
+    top.append(node('strong', r.nameZh || r.key || ''), node('span', isKeep ? '★ 必留保护' : '♻ 可 3 合 1', 'tb-rune-tag ' + (isKeep ? 'keep' : 'safe')));
+    card.append(top, node('div', r.note || '', 'adv-muted-xs'));
+    return card;
+  }));
+}
+function advisorToolbox(payload) {
+  if (!payload) return;
+  toolboxKnowledge = payload.knowledge || {cards:[], runes:[]};
+  toolboxBosses = payload.bosses?.bosses || [];
+  renderToolboxEnchantRules();
+  renderToolboxBosses();
+  renderToolboxKnowledge();
+  renderToolboxRunes();
+  renderToolboxAA();
+}
+function advisorEnchantPool(pool) {
+  if (!pool) return;
+  toolboxEnchantData = pool;
+  renderToolboxEnchantTable();
+}
+loadAaState();
+if ($('tb-subtabs')) $('tb-subtabs').onclick = e => {
+  const b = e.target?.closest?.('button[data-tb]');
+  if (!b) return;
+  toolboxTab = b.dataset.tb;
+  for (const child of $('tb-subtabs')?.children || []) child.setAttribute?.('aria-pressed', String(child === b));
+  for (const k of ['enchant','boss','cube','runes']) {
+    if ($('tb-pane-' + k)) $('tb-pane-' + k).hidden = k !== toolboxTab;
+  }
+  if (toolboxTab === 'enchant' && !toolboxEnchantData) requestEnchantPool();
+};
+if ($('tb-enc-class')) $('tb-enc-class').onchange = requestEnchantPool;
+if ($('tb-enc-slot')) $('tb-enc-slot').onchange = requestEnchantPool;
+if ($('tb-enc-search')) $('tb-enc-search').oninput = renderToolboxEnchantTable;
+if ($('tb-boss-search')) $('tb-boss-search').oninput = renderToolboxBosses;
+if ($('tb-aa-next')) $('tb-aa-next').onclick = () => {
+  aaState.players[aaState.turn].pays += 1;
+  aaState.kills += 1;
+  aaState.turn = (aaState.turn + 1) % 4;
+  saveAaState();
+  renderToolboxAA();
+};
+if ($('tb-aa-reset')) $('tb-aa-reset').onclick = () => {
+  aaState.players.forEach(p => { p.pays = 0; });
+  aaState.turn = 0;
+  aaState.kills = 0;
+  saveAaState();
+  renderToolboxAA();
+};
+if ($('tb-cube-filters')) $('tb-cube-filters').onclick = e => {
+  const b = e.target?.closest?.('button[data-dom]');
+  if (!b) return;
+  toolboxCubeDomain = b.dataset.dom;
+  for (const child of $('tb-cube-filters')?.children || []) child.setAttribute?.('aria-pressed', String(child === b));
+  renderToolboxKnowledge();
+};
+if ($('tb-rune-filters')) $('tb-rune-filters').onclick = e => {
+  const b = e.target?.closest?.('button[data-rf]');
+  if (!b) return;
+  toolboxRuneFilter = b.dataset.rf;
+  for (const child of $('tb-rune-filters')?.children || []) child.setAttribute?.('aria-pressed', String(child === b));
+  renderToolboxRunes();
+};
+
 if (document.addEventListener) {
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && $('adv-inspector-overlay') && !$('adv-inspector-overlay').hidden) {
-      closeAdvisorInspector();
+    if (e.key === 'Escape') {
+      if ($('adv-inspector-overlay') && !$('adv-inspector-overlay').hidden) { closeAdvisorInspector(); return; }
+      if (appView === 'settings') { closeSettings(); return; }
+      if (typeof drawer === 'function' && $('shelf')?.dataset?.open === 'true') { drawer(false); return; }
     }
     if (e.ctrlKey && e.shiftKey && String(e.key).toLowerCase() === 'a') {
       e.preventDefault?.();
       setAdvisorOpen(!advisorOpen);
+      return;
+    }
+    if (e.ctrlKey && String(e.key).toLowerCase() === 'k') {
+      e.preventDefault?.();
+      if (appView !== 'build') setAppView('build');
+      if (typeof drawer === 'function') drawer($('shelf')?.dataset?.open !== 'true');
+      return;
+    }
+    if (e.ctrlKey && e.key === '1') { e.preventDefault?.(); setAppView('build'); return; }
+    if (e.ctrlKey && e.key === '2') { e.preventDefault?.(); setAppView('library'); return; }
+    if (e.ctrlKey && e.key === '3') { e.preventDefault?.(); setAppView('tools'); return; }
+    if (e.ctrlKey && e.key === ',') {
+      e.preventDefault?.();
+      if (appView === 'settings') closeSettings();
+      else openSettings();
     }
   });
 }

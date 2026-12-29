@@ -355,6 +355,25 @@ pub fn build_prompt(
         }
     }
 
+    // Deterministic local pre-diagnosis (S#1 + S#2) gives the AI exact gap ranking, enchant odds & boss routes
+    let diag_report = if detail != "summary" && focus != "warplan" {
+        let report = crate::gear_diagnostics::evaluate_character(profile, current_build, variant_index);
+        out.push_str(&report.format_prompt_summary());
+        Some(report)
+    } else {
+        None
+    };
+
+    // Structured local RAG / Context Compiler: inject only relevant S16 verified rules & anti-hallucination anchors
+    if detail != "summary" || !opts.question.trim().is_empty() {
+        let rag_ctx = crate::game_knowledge::compile_prompt_context(
+            &opts.question,
+            focus,
+            diag_report.as_ref(),
+        );
+        out.push_str(&rag_ctx);
+    }
+
     // Actual player gear snapshot
     if focus != "warplan" {
         out.push_str("【当前实穿装备快照】\n");
@@ -943,9 +962,18 @@ fn find_codex() -> Option<(PathBuf, Vec<String>)> {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let wsl = sys.join(r"System32\wsl.exe");
     if wsl.is_file() {
-        let script = r#"if command -v codex >/dev/null 2>&1; then exec codex "$@"; fi
+        let script = r#"for extra in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.npm-global/bin "$HOME"/.local/bin "$HOME"/.cargo/bin /usr/local/bin; do
+  [ -d "$extra" ] && PATH="$extra:$PATH"
+done
+export PATH
+if command -v codex >/dev/null 2>&1; then exec codex "$@"; fi
 for cli in "$HOME"/.nvm/versions/node/*/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-*/vendor/*/bin/codex; do
-  if [ -x "$cli" ]; then exec "$cli" "$@"; fi
+  if [ -x "$cli" ]; then
+    d="${cli%/*}"
+    [ -d "$d" ] && PATH="$d:$PATH"
+    export PATH
+    exec "$cli" "$@"
+  fi
 done
 exit 127"#;
         return Some((
@@ -963,6 +991,14 @@ exit 127"#;
     }
     None
 }
+
+const WSL_EXEC_WRAPPER: &str = r#"p="$1"; shift
+for extra in "$HOME"/.nvm/versions/node/*/bin "$HOME"/.npm-global/bin "$HOME"/.local/bin "$HOME"/.cargo/bin /usr/local/bin; do
+  [ -d "$extra" ] && PATH="$extra:$PATH"
+done
+case "$p" in */*) d="${p%/*}"; [ -d "$d" ] && PATH="$d:$PATH" ;; esac
+export PATH
+exec "$p" "$@""#;
 
 fn build_agent_command(agent: &DetectedAgent, web_search: bool) -> (PathBuf, Vec<String>) {
     let cli_args: Vec<String> = match agent.kind.as_str() {
@@ -1004,6 +1040,10 @@ fn build_agent_command(agent: &DetectedAgent, web_search: bool) -> (PathBuf, Vec
             "--cd".into(),
             "/tmp".into(),
             "--exec".into(),
+            "/bin/sh".into(),
+            "-c".into(),
+            WSL_EXEC_WRAPPER.into(),
+            "honghud-agent".into(),
             agent.command_path.clone(),
         ]);
         args.extend(cli_args);
@@ -1528,5 +1568,45 @@ mod tests {
         assert_eq!(resolve_target_agent("auto", &found).map(|a| a.id.as_str()), Some("wsl:Ubuntu:codex"));
         assert_eq!(resolve_target_agent("wsl:Ubuntu:claude", &found).map(|a| a.id.as_str()), Some("wsl:Ubuntu:claude"));
         assert!(resolve_target_agent("api", &found).is_none());
+    }
+
+    #[test]
+    fn wsl_agent_command_wraps_with_path_injection() {
+        let agent = DetectedAgent {
+            id: "wsl:Ubuntu:codex".into(),
+            kind: "codex".into(),
+            name: "Codex CLI".into(),
+            environment: "wsl".into(),
+            distro: Some("Ubuntu".into()),
+            command_path: "/home/dev/.nvm/versions/node/v24.0.0/bin/codex".into(),
+            version: "codex-cli 0.180.0".into(),
+            supports_web_search: true,
+            notes: String::new(),
+        };
+
+        let (_, args_fast) = build_agent_command(&agent, false);
+        let expected_prefix = vec![
+            "-d",
+            "Ubuntu",
+            "--cd",
+            "/tmp",
+            "--exec",
+            "/bin/sh",
+            "-c",
+            WSL_EXEC_WRAPPER,
+            "honghud-agent",
+            "/home/dev/.nvm/versions/node/v24.0.0/bin/codex",
+            "exec",
+        ];
+        assert_eq!(
+            args_fast.iter().take(expected_prefix.len()).map(String::as_str).collect::<Vec<_>>(),
+            expected_prefix
+        );
+        assert!(WSL_EXEC_WRAPPER.contains(r#"PATH="$d:$PATH""#));
+        assert!(WSL_EXEC_WRAPPER.contains(r#"exec "$p" "$@""#));
+        assert!(args_fast.windows(2).any(|w| w == ["--web-search", "disabled"]));
+
+        let (_, args_live) = build_agent_command(&agent, true);
+        assert!(args_live.windows(2).any(|w| w == ["--web-search", "live"]));
     }
 }

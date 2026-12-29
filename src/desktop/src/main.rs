@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
 mod ai_advisor;
+mod game_knowledge;
+mod gear_diagnostics;
 mod build_cache;
 #[path = "../../shared/character_snapshot.rs"]
 mod character_snapshot;
@@ -520,6 +522,36 @@ fn run() -> Result<()> {
                             ui(&panel, &format!("advisorState({})", characters.ui_state()));
                             ui(&panel, &format!("advisorSettings({})", ai_settings.ui_state()));
                             ui(&panel, &format!("advisorAgents({})", json!(&detected_agents)));
+                            let diag = gear_diagnostics::evaluate_character(characters.active_profile(), current_opt, variant_idx);
+                            ui(&panel, &format!("advisorDiagnostics({})", json!(&diag)));
+                        }
+                        "toolboxInit" => {
+                            ui(
+                                &panel,
+                                &format!(
+                                    "advisorToolbox({})",
+                                    json!({
+                                        "knowledge": game_knowledge::ui_payload(),
+                                        "bosses": gear_diagnostics::boss_catalog_json(),
+                                    })
+                                ),
+                            );
+                        }
+                        "enchantPool" => {
+                            let cls = cmd["className"].as_str().unwrap_or("Sorcerer");
+                            let item_type = cmd["itemType"].as_str().unwrap_or("Ring");
+                            let pool = gear_diagnostics::query_enchant_pool_json(cls, item_type);
+                            ui(&panel, &format!("advisorEnchantPool({})", json!(&pool)));
+                        }
+                        "equipCandidate" => {
+                            let msg = match characters.equip_candidate() {
+                                Ok(ok) => ok,
+                                Err(err) => err,
+                            };
+                            ui(&panel, &format!("advisorState({})", characters.ui_state()));
+                            let diag = gear_diagnostics::evaluate_character(characters.active_profile(), current_opt, variant_idx);
+                            ui(&panel, &format!("advisorDiagnostics({})", json!(&diag)));
+                            ui(&panel, &format!("advisorToast({})", json!(msg)));
                         }
                         "scanAgents" => {
                             ai_advisor::start_agent_scan(proxy.clone());
@@ -745,6 +777,13 @@ fn run() -> Result<()> {
                         }
                         _ => {}
                     }
+                    if matches!(
+                        action,
+                        "selectProfile" | "createProfile" | "renameProfile" | "deleteProfile" | "clearProfile" | "toggleLock" | "swapSlots" | "deleteSlot" | "upsertSlot"
+                    ) {
+                        let diag = gear_diagnostics::evaluate_character(characters.active_profile(), current_opt, variant_idx);
+                        ui(&panel, &format!("advisorDiagnostics({})", json!(&diag)));
+                    }
                     return;
                 }
                 if cmd.get("targetCard").is_some(){
@@ -799,6 +838,11 @@ fn run() -> Result<()> {
                     ui(&panel,&format!("diagnosticsSettings({})",diagnostics.panel_state(None)));
                     ui(&panel,&format!("advisorState({})",characters.ui_state()));
                     ui(&panel,&format!("advisorSettings({})",ai_settings.ui_state()));
+                    // Warm up heavy JSON catalogs off the Win32 UI thread so first AI click is instant.
+                    std::thread::spawn(|| {
+                        gear_diagnostics::warm_up();
+                        game_knowledge::warm_up();
+                    });
                     ai_advisor::start_agent_scan(proxy.clone());
                     if engine.root.join("approved").is_file() && update::installation(&engine.root)!=engine.root {
                         let _=fs::write(engine.root.join("ready"),[]);
@@ -810,6 +854,8 @@ fn run() -> Result<()> {
                             Err(e)=>build_error(&mut diagnostics,&panel,e)
                         }
                     }
+                    let init_diag = gear_diagnostics::evaluate_character(characters.active_profile(), (!current.is_null()).then_some(&current), engine.saved_variant.unwrap_or(0));
+                    ui(&panel,&format!("advisorDiagnostics({})",json!(&init_diag)));
                     if current.is_null() { show_shelf(&panel, &home, None); }
                     if let Some(input)=startup.take(){let _=proxy.send_event(Action::Panel(json!({"import":input}).to_string()));}
                 }else if let Some(id)=cmd["guide"].as_str() {
@@ -1059,7 +1105,21 @@ fn run() -> Result<()> {
                 if let Some(b)=browser.as_mut(){b.refresh();}
                 if let Some(note)=characters.poll_session(&engine.session) {
                     ui(&panel,&format!("advisorState({})",characters.ui_state()));
+                    let diag = gear_diagnostics::evaluate_character(characters.active_profile(), (!current.is_null()).then_some(&current), engine.saved_variant.unwrap_or(0));
+                    ui(&panel,&format!("advisorDiagnostics({})",json!(&diag)));
                     ui(&panel,&format!("advisorToast({})",json!(note)));
+                }
+                if let Some(candidate)=characters.take_pending_compare() {
+                    if let Some(equipped)=characters.active_profile().slots.get(&candidate.slot_key) {
+                        let verdict = gear_diagnostics::compare_items(
+                            equipped,
+                            &candidate,
+                            (!current.is_null()).then_some(&current),
+                            engine.saved_variant.unwrap_or(0),
+                            &characters.active_profile().class_name,
+                        );
+                        ui(&panel,&format!("advisorCompare({})",json!(&verdict)));
+                    }
                 }
                 boss.tick(&panel);
                 if let Some(e)=engine.start_error.take() {

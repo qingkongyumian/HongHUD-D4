@@ -10,16 +10,24 @@
 <body>
 <header class="brandbar">
   <div class="brand-left">
-    <button id="shelf-toggle" class="quiet" aria-controls="shelf" aria-expanded="false"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>攻略库</button>
-    <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"><small>洪哥暗黑4助手</small></div></div>
+    <div class="brand"><img class="app-icon" src="data:image/svg+xml;base64,__BRAND_ICON__" alt=""><div><img class="wordmark" src="data:image/svg+xml;base64,__WORDMARK__" alt="HongHUD"></div></div>
+    <button id="shelf-toggle" class="guide-pill" aria-controls="shelf" aria-expanded="false" title="快速切换攻略 (Ctrl+K)"><span class="gp-dot" id="guide-pill-dot"></span><span id="guide-pill-label">切换攻略</span><kbd>Ctrl+K</kbd></button>
   </div>
   <button id="boss-btn" aria-haspopup="dialog" aria-controls="boss-dialog" title="查看世界 Boss 时间表和提醒设置">
     <img id="boss-icon" alt=""><span>世界 Boss <em>倒计时</em></span><strong id="boss-clock">--:--:--</strong>
   </button>
-  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><button type="button" class="ai-toggle-btn" id="advisor-btn" aria-pressed="false" title="展开/收起右侧 AI 配装诊断副屏 (Ctrl+Shift+A)"><span id="advisor-dot" class="record-dot" hidden></span>✦ AI 诊断</button><span class="version">__APP_VERSION__</span><button class="quiet" id="update-btn">检查更新</button><button class="quiet" id="settings-btn" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/></svg>设置</button></div>
+  <div class="brand-side"><span id="highlight" hidden><kbd>F9</kbd> <span id="visibility">高亮状态待确认</span></span><button type="button" class="ai-toggle-btn" id="advisor-btn" aria-pressed="false" title="展开/收起右侧 AI 配装诊断副屏 (Ctrl+Shift+A)"><span id="advisor-dot" class="record-dot" hidden></span>✦ AI 诊断</button></div>
 </header>
 <div id="update-message" role="status" hidden></div>
 <div class="workspace">
+<nav id="sanctuary-rail" class="nav-rail" aria-label="主功能导航">
+  <button type="button" class="rail-btn" id="nav-build" data-view="build" aria-pressed="true" title="当前配装 + AI 同屏 (Ctrl+1)"><span class="rail-ico">⚔</span><span class="rail-label">配装</span></button>
+  <button type="button" class="rail-btn" id="nav-library" data-view="library" aria-pressed="false" title="攻略库与外部导入 (Ctrl+2)"><span class="rail-ico">🧭</span><span class="rail-label">攻略库</span></button>
+  <button type="button" class="rail-btn" id="nav-tools" data-view="tools" aria-pressed="false" title="终局工具箱：附魔池 / Boss车队 / 魔盒 / 符文 (Ctrl+3)"><span class="rail-ico">🧰</span><span class="rail-label">工具箱</span></button>
+  <div class="rail-spacer"></div>
+  <div class="rail-sep"></div>
+  <button type="button" class="rail-btn" id="settings-btn" data-view="settings" aria-pressed="false" title="内嵌设置 (Ctrl+,)"><span class="rail-ico">⚙</span><span class="rail-label">设置</span></button>
+</nav>
 <aside id="shelf" aria-label="本机攻略库">
   <div class="shelf-heading"><h2>我的攻略</h2><span id="shelf-count">0</span><button id="only-stars" aria-pressed="false" aria-label="只看收藏" title="只看收藏">☆</button><button id="shelf-close" aria-label="关闭攻略库">×</button></div>
   <button id="replace" class="primary" aria-expanded="false" aria-controls="import-dialog" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>导入攻略</button>
@@ -146,6 +154,8 @@
         <div class="adv-forge-panel">
           <h4><span>实穿 vs 攻略词条对照</span><span id="adv-inspect-sev" class="adv-sev-pill ok">就绪</span></h4>
           <div id="adv-diff-host" class="adv-diff-table"></div>
+          <div id="adv-enchant-box" class="adv-diag-callout enchant" hidden></div>
+          <div id="adv-boss-box" class="adv-diag-callout boss" hidden></div>
           <div class="adv-forge-actions">
             <button type="button" class="adv-btn-blood adv-btn-sm" id="adv-single-codex">⚡ AI 单件深诊</button>
             <button type="button" class="adv-btn-iron adv-btn-sm" id="adv-quick-lock">🔓 锁定此部位</button>
@@ -258,6 +268,22 @@
     </div>
 
     <div class="adv-oracle-scroll" id="adv-oracle-scroll">
+      <div id="adv-compare-card" class="adv-compare-card" hidden>
+        <div class="adv-compare-head">
+          <strong id="adv-compare-headline">新装备对比</strong>
+          <span id="adv-compare-slot" class="adv-sev-pill ok">部位</span>
+        </div>
+        <div id="adv-compare-detail" class="adv-muted-xs"></div>
+        <div id="adv-compare-tip" class="adv-compare-tip"></div>
+        <div class="adv-forge-actions">
+          <button type="button" class="adv-btn-blood adv-btn-sm" id="adv-equip-candidate">✓ 替换为新装备</button>
+          <button type="button" class="adv-btn-mini" id="adv-dismiss-compare">忽略</button>
+        </div>
+      </div>
+      <div id="adv-local-diag" class="adv-local-diag" hidden>
+        <div id="adv-boss-banner" class="adv-boss-banner" hidden></div>
+        <div id="adv-top-gaps" class="adv-top-gaps"></div>
+      </div>
       <div class="advisor-output-bar">
         <button type="button" class="adv-btn-mini" id="advisor-view-answer" aria-pressed="true">诊断视图</button>
         <button type="button" class="adv-btn-mini" id="advisor-clear-history">清空对话</button>
@@ -302,72 +328,110 @@
     </div>
   </div>
 </aside>
-</div>
-<dialog id="gear-legend" aria-labelledby="legend-title" class="surface">
-  <form method="dialog" class="section-heading"><h2 id="legend-title"></h2><button class="quiet" id="legend-close">关闭</button></form>
-  <input type="search" id="legend-search" autocomplete="off" autofocus>
-  <div id="legend-results" tabindex="0"></div>
-  <p id="legend-note"></p>
-</dialog>
-<dialog id="forget-guide" aria-labelledby="forget-heading" class="surface">
-  <h2 id="forget-heading">从攻略库移除？</h2>
-  <p id="forget-description"></p>
-  <p>只移除此攻略的本机副本和收藏标记，保留核心词条偏好。</p>
-  <form method="dialog"><button class="secondary">取消</button><button class="primary" id="confirm-forget">移除</button></form>
-</dialog>
-<footer aria-label="识别状态">
-  <div class="state" id="state" data-tone="neutral"><span class="lamp" aria-hidden="true"></span><span id="engine" role="status">等待导入配装</span></div>
-  <p id="byline" hidden></p>
-  <div id="history" hidden><span class="caption">上次识别</span><span id="last-match">等待首次游戏内识别</span></div>
-  <button id="recover" class="quiet" hidden>重新启动</button>
-</footer>
-<dialog id="boss-dialog" class="surface" aria-labelledby="boss-title">
-  <form method="dialog">
-    <div class="section-heading"><h2 id="boss-title">世界 Boss</h2><button class="quiet">关闭</button></div>
-    <div class="boss-count"><span id="boss-next"></span><strong id="boss-time"></strong></div>
-    <p id="boss-status" role="status"></p>
-    <div id="boss-list" aria-label="后续三场"></div>
-    <label class="settings-select" for="boss-lead">提前提醒
-      <select id="boss-lead" disabled>
-        <option value="0">关闭提醒</option><option value="1">1 分钟</option><option value="5" selected>5 分钟</option>
-        <option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option>
-        <option value="60">1 小时</option>
-      </select>
-    </label>
-    <div class="section-heading">
-      <label class="check-option"><input type="checkbox" disabled id="boss-sound">播放系统提示音</label>
-      <button type="button" class="quiet" id="boss-preview">预览提醒</button>
+<section id="toolbox-view" class="inline-view" hidden aria-label="终局工具箱">
+  <header class="inline-page-head">
+    <div>
+      <h2>终局工具箱</h2>
+      <small>ENDGAME UTILITIES · 与 AI 共享同一份客户端权重表、Boss 掉落与 S16 核验规则</small>
     </div>
-    <label class="check-option"><input type="checkbox" disabled id="boss-pinned">游戏内常驻倒计时</label>
-    <p id="boss-error" role="alert" hidden>设置保存失败，已恢复原设置。</p>
-    <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
-  </form>
-</dialog>
-<dialog id="advisor-export-dialog" class="sanct-dialog" aria-labelledby="adv-export-title">
-  <div class="adv-dlg-head">
-    <h3 id="adv-export-title">📋 结构化 AI 诊断包</h3>
-    <button type="button" class="adv-btn-ghost" id="adv-export-close" aria-label="关闭">✕</button>
+    <div class="tool-subtabs" id="tb-subtabs">
+      <button type="button" class="tool-tab" data-tb="enchant" aria-pressed="true">🔮 附魔与洗词缀</button>
+      <button type="button" class="tool-tab" data-tb="boss" aria-pressed="false">💀 Boss 掉落 & AA 车队</button>
+      <button type="button" class="tool-tab" data-tb="cube" aria-pressed="false">📦 魔盒与去哪刷</button>
+      <button type="button" class="tool-tab" data-tb="runes" aria-pressed="false">🪨 符文 3 合 1 清单</button>
+    </div>
+  </header>
+  <div class="inline-page-body">
+    <div class="inline-page-inner">
+      <div id="tb-pane-enchant" class="tb-pane">
+        <div class="tb-controls">
+          <select id="tb-enc-class" aria-label="选择职业">
+            <option value="Sorcerer">巫师（法师）</option>
+            <option value="Barbarian">野蛮人</option>
+            <option value="Druid">德鲁伊</option>
+            <option value="Necromancer">死灵法师</option>
+            <option value="Rogue">游侠</option>
+            <option value="Spiritborn">灵巫</option>
+            <option value="Paladin">圣骑士</option>
+            <option value="Warlock">术士</option>
+          </select>
+          <select id="tb-enc-slot" aria-label="选择部位">
+            <option value="Ring">戒指</option>
+            <option value="Amulet">护符</option>
+            <option value="Gloves">手套</option>
+            <option value="Helm">头盔</option>
+            <option value="ChestArmor">胸甲</option>
+            <option value="Legs">裤子</option>
+            <option value="Boots">靴子</option>
+            <option value="Wand">魔杖</option>
+            <option value="Focus">法器</option>
+            <option value="Sword">单手剑</option>
+            <option value="Sword2H">双手剑</option>
+          </select>
+          <input type="search" id="tb-enc-search" placeholder="搜索可洗词缀名（如：冷却、暴击、生命）…">
+        </div>
+        <div class="tb-kpi-row" id="tb-enc-kpis"></div>
+        <div class="tb-rule-cards" id="tb-enc-rules"></div>
+        <div class="tb-table-wrap">
+          <table class="tb-table">
+            <thead><tr><th>词缀名称</th><th>权重</th><th>单次命中率（2 选 1 池）</th><th>期望洗练次数</th></tr></thead>
+            <tbody id="tb-enc-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="tb-pane-boss" class="tb-pane" hidden>
+        <div class="tb-boss-split">
+          <div class="tb-boss-left">
+            <input type="search" id="tb-boss-search" placeholder="按 Boss 名、地点、门票或暗金中文名反查（如：塔拉夏 / 瓦尔申 / 无限法衣）…">
+            <div class="tb-boss-grid" id="tb-boss-grid"></div>
+          </div>
+          <aside class="tb-aa-panel">
+            <h3>4 人 Boss AA 车队计数</h3>
+            <div class="tb-aa-meta">
+              <span>当前轮次：<strong id="tb-aa-round">第 1 轮</strong></span>
+              <span>累计击杀：<strong id="tb-aa-kills">0</strong></span>
+            </div>
+            <div id="tb-aa-seats" class="tb-aa-seats"></div>
+            <div class="tb-aa-actions">
+              <button type="button" class="adv-btn-blood adv-btn-sm" id="tb-aa-next">✓ 本轮完成 · 轮换下一位</button>
+              <button type="button" class="adv-btn-iron adv-btn-sm" id="tb-aa-reset">重置</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <div id="tb-pane-cube" class="tb-pane" hidden>
+        <div class="tb-rule-filter" id="tb-cube-filters">
+          <button type="button" class="adv-btn-mini" data-dom="all" aria-pressed="true">全部规则</button>
+          <button type="button" class="adv-btn-mini" data-dom="cube" aria-pressed="false">赫拉迪姆魔盒</button>
+          <button type="button" class="adv-btn-mini" data-dom="farming" aria-pressed="false">资源去哪刷</button>
+          <button type="button" class="adv-btn-mini" data-dom="crafting" aria-pressed="false">洗词缀与精造</button>
+          <button type="button" class="adv-btn-mini" data-dom="boss" aria-pressed="false">Boss 与神话</button>
+          <button type="button" class="adv-btn-mini" data-dom="warplan" aria-pressed="false">战争计划</button>
+        </div>
+        <div class="tb-knowledge-grid" id="tb-knowledge-grid"></div>
+      </div>
+
+      <div id="tb-pane-runes" class="tb-pane" hidden>
+        <div class="tb-rule-filter" id="tb-rune-filters">
+          <button type="button" class="adv-btn-mini" data-rf="all" aria-pressed="true">全部符文</button>
+          <button type="button" class="adv-btn-mini" data-rf="keep" aria-pressed="false">★ 必留保护</button>
+          <button type="button" class="adv-btn-mini" data-rf="safe" aria-pressed="false">♻ 可安心 3 合 1</button>
+        </div>
+        <div class="tb-rune-grid" id="tb-rune-grid"></div>
+      </div>
+    </div>
   </div>
-  <div class="adv-dlg-body">
-    <p class="adv-muted-xs">已整合当前实穿装备、目标攻略差异与高置信角色页，可一键复制发送至网页端 AI。</p>
-    <pre id="advisor-export-preview"></pre>
-  </div>
-  <div class="adv-dlg-foot">
-    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-chatgpt">复制并打开 ChatGPT</button>
-    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-deepseek">DeepSeek</button>
-    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-gemini">Gemini</button>
-    <button type="button" class="adv-btn-blood adv-btn-sm" id="advisor-copy">复制诊断包</button>
-  </div>
-</dialog>
-<div id="adv-hover-tip" hidden></div>
-<dialog id="settings" class="settings-suite" aria-labelledby="settings-title">
-  <form method="dialog" class="settings-shell">
+</section>
+<section id="settings" class="settings-suite inline-settings" hidden aria-labelledby="settings-title">
+  <div class="settings-shell">
     <header class="settings-hero">
+      <button type="button" class="adv-btn-iron adv-btn-sm" id="settings-close" aria-label="返回原视图">← 返回</button>
       <div class="settings-hero-copy">
-        <span class="settings-eyebrow">SANCTUARY COMMAND · 系统偏好与引擎管理</span>
+        <span class="settings-eyebrow">SANCTUARY COMMAND · 内嵌配置中心（零弹窗遮罩）</span>
         <h2 id="settings-title">设置</h2>
       </div>
-      <button type="submit" class="adv-btn-iron adv-btn-sm" id="settings-close" aria-label="关闭设置">✕ 关闭</button>
     </header>
     <div class="settings-layout">
       <nav class="settings-rail" aria-label="设置分类">
@@ -386,6 +450,10 @@
         <button type="button" class="settings-nav-btn" id="set-nav-diag" data-set-tab="diag" aria-pressed="false">
           <span class="set-nav-ico">◎</span>
           <span><strong>诊断日志与性能</strong><small>遥测 · 容量上限</small></span>
+        </button>
+        <button type="button" class="settings-nav-btn" id="set-nav-about" data-set-tab="about" aria-pressed="false">
+          <span class="set-nav-ico">↑</span>
+          <span><strong>关于与版本更新</strong><small>版本 · 快捷键</small></span>
         </button>
         <div class="settings-rail-foot">
           <span>所有配置仅保存于本机，不上传 API Key 或个人路径。</span>
@@ -474,13 +542,90 @@
           </div>
         </section>
 
+        <section id="set-pane-about" class="set-pane" hidden aria-label="关于与版本更新">
+          <div class="set-card">
+            <div class="set-card-head"><h3>HongHUD · 洪哥暗黑4助手</h3><span class="version">__APP_VERSION__</span></div>
+            <div class="set-card-foot">
+              <span class="settings-detail">低频的版本号与更新检查已收纳至此，保持顶栏专注清爽。</span>
+              <button type="button" class="adv-btn-iron adv-btn-sm" id="update-btn">检查更新</button>
+            </div>
+          </div>
+          <div class="set-card">
+            <div class="set-card-head"><h3>全局快捷键</h3></div>
+            <div class="set-shortcut-list">
+              <div><span>快速切换攻略浮层</span><kbd>Ctrl+K</kbd></div>
+              <div><span>配装 / 攻略库（含导入）/ 工具箱</span><span><kbd>Ctrl+1</kbd> <kbd>2</kbd> <kbd>3</kbd></span></div>
+              <div><span>展开 / 收起右侧 AI 伴随副屏</span><kbd>Ctrl+Shift+A</kbd></div>
+              <div><span>打开 / 返回内嵌设置</span><kbd>Ctrl+,</kbd></div>
+              <div><span>切换游戏内高亮显示</span><kbd>F9</kbd></div>
+            </div>
+          </div>
+        </section>
+
         <p id="settings-feedback" role="status" hidden></p>
       </div>
     </div>
+  </div>
+</section>
+</div>
+<dialog id="gear-legend" aria-labelledby="legend-title" class="surface">
+  <form method="dialog" class="section-heading"><h2 id="legend-title"></h2><button class="quiet" id="legend-close">关闭</button></form>
+  <input type="search" id="legend-search" autocomplete="off" autofocus>
+  <div id="legend-results" tabindex="0"></div>
+  <p id="legend-note"></p>
+</dialog>
+<dialog id="forget-guide" aria-labelledby="forget-heading" class="surface">
+  <h2 id="forget-heading">从攻略库移除？</h2>
+  <p id="forget-description"></p>
+  <p>只移除此攻略的本机副本和收藏标记，保留核心词条偏好。</p>
+  <form method="dialog"><button class="secondary">取消</button><button class="primary" id="confirm-forget">移除</button></form>
+</dialog>
+<footer aria-label="识别状态">
+  <div class="state" id="state" data-tone="neutral"><span class="lamp" aria-hidden="true"></span><span id="engine" role="status">等待导入配装</span></div>
+  <p id="byline" hidden></p>
+  <div id="history" hidden><span class="caption">上次识别</span><span id="last-match">等待首次游戏内识别</span></div>
+  <button id="recover" class="quiet" hidden>重新启动</button>
+</footer>
+<dialog id="boss-dialog" class="surface" aria-labelledby="boss-title">
+  <form method="dialog">
+    <div class="section-heading"><h2 id="boss-title">世界 Boss</h2><button class="quiet">关闭</button></div>
+    <div class="boss-count"><span id="boss-next"></span><strong id="boss-time"></strong></div>
+    <p id="boss-status" role="status"></p>
+    <div id="boss-list" aria-label="后续三场"></div>
+    <label class="settings-select" for="boss-lead">提前提醒
+      <select id="boss-lead" disabled>
+        <option value="0">关闭提醒</option><option value="1">1 分钟</option><option value="5" selected>5 分钟</option>
+        <option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option>
+        <option value="60">1 小时</option>
+      </select>
+    </label>
+    <div class="section-heading">
+      <label class="check-option"><input type="checkbox" disabled id="boss-sound">播放系统提示音</label>
+      <button type="button" class="quiet" id="boss-preview">预览提醒</button>
+    </div>
+    <label class="check-option"><input type="checkbox" disabled id="boss-pinned">游戏内常驻倒计时</label>
+    <p id="boss-error" role="alert" hidden>设置保存失败，已恢复原设置。</p>
+    <p class="settings-detail">开启高亮后，小地图时钟下方会显示提醒，最后一分钟持续发光。常驻倒计时在本场开始时切到下一场。提示音每场只响一次。每 3 小时 30 分推算一次，以游戏地图为准。</p>
   </form>
 </dialog>
-  </form>
+<dialog id="advisor-export-dialog" class="sanct-dialog" aria-labelledby="adv-export-title">
+  <div class="adv-dlg-head">
+    <h3 id="adv-export-title">📋 结构化 AI 诊断包</h3>
+    <button type="button" class="adv-btn-ghost" id="adv-export-close" aria-label="关闭">✕</button>
+  </div>
+  <div class="adv-dlg-body">
+    <p class="adv-muted-xs">已整合当前实穿装备、目标攻略差异与高置信角色页，可一键复制发送至网页端 AI。</p>
+    <pre id="advisor-export-preview"></pre>
+  </div>
+  <div class="adv-dlg-foot">
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-chatgpt">复制并打开 ChatGPT</button>
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-deepseek">DeepSeek</button>
+    <button type="button" class="adv-btn-iron adv-btn-sm" id="advisor-gemini">Gemini</button>
+    <button type="button" class="adv-btn-blood adv-btn-sm" id="advisor-copy">复制诊断包</button>
+  </div>
 </dialog>
+<div id="adv-hover-tip" hidden></div>
+
 <script>/* PANEL_JS */</script>
 </body>
 </html>

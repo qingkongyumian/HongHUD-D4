@@ -70,7 +70,8 @@ test('advisor switches workspace in-window (Scheme A), manages drafts, streams p
   elements['advisor-btn'].onclick();
   assert.equal(context.document.body.dataset.ai, 'open');
   assert.equal(elements['advisor-btn']['aria-pressed'], 'true');
-  assert.equal(messages.pop().advisor, 'state');
+  // Since advisorState was already received, opening the companion must NOT spam a redundant state IPC.
+  assert.equal(messages.length, 0);
 
   // Toggle companion closed and open again
   elements['adv-ai-close'].onclick();
@@ -78,7 +79,6 @@ test('advisor switches workspace in-window (Scheme A), manages drafts, streams p
   assert.equal(elements['advisor-btn']['aria-pressed'], 'false');
   elements['advisor-btn'].onclick();
   assert.equal(context.document.body.dataset.ai, 'open');
-  messages.pop();
 
   // In-place 3-lens switch (Actual Gear lens) & contextual 9-Slice inspector
   elements['actual-lens'].onclick();
@@ -181,4 +181,75 @@ test('advisor switches workspace in-window (Scheme A), manages drafts, streams p
   assert.match(elements['adv-engine-label'].textContent, /WSL · Ubuntu · Codex CLI/);
   elements['adv-rescan-agents'].onclick();
   assert.equal(messages.pop().advisor, 'scanAgents');
+
+  // S-Tier #1/#2/#3: deterministic diagnostics, boss banner, enchant odds, and live A/B compare
+  context.advisorDiagnostics({
+    readinessPercent: 72,
+    capturedCount: 9,
+    activeSlotCount: 10,
+    priorityBoss: {bossName: '瓦尔申', location: '哈维泽 · 恶念地穴', materials: '12× 恶念之心', missingUniques: ['无限法衣']},
+    topActions: [{
+      slotKey: '戒指一', status: 'needs_enchant', statusLabel: '建议附魔', matchPercent: 74,
+      enchantTargetLine: '每秒生命回复', enchantDesiredAffix: '冷却缩减', enchantPoolSize: 53,
+      enchantPerRollPct: 3.9, enchantExpectedRolls: 26, recommendedAction: '洗掉生命回复 → 追冷却缩减',
+    }],
+    slots: [{
+      slotKey: '戒指一', status: 'needs_enchant', statusLabel: '建议附魔', matchPercent: 74,
+      enchantTargetLine: '每秒生命回复', enchantDesiredAffix: '冷却缩减', enchantPoolSize: 53,
+      enchantPerRollPct: 3.9, enchantExpectedRolls: 26, recommendedAction: '洗掉生命回复 → 追冷却缩减',
+    }],
+  });
+  assert.equal(elements['adv-local-diag'].hidden, false);
+  assert.equal(elements['adv-boss-banner'].hidden, false);
+  assert.equal(elements['adv-top-gaps'].children.length, 1);
+
+  context.advisorCompare({
+    slotKey: '戒指一', winner: 'B', headline: '推荐换【新装备 B】（领先 +18.4%）',
+    detail: 'A 40 vs B 62', enchantTip: '可洗掉生命回复', candidateLocked: false,
+  });
+  assert.equal(elements['adv-compare-card'].hidden, false);
+  assert.equal(elements['adv-equip-candidate'].disabled, false);
+  elements['adv-equip-candidate'].onclick();
+  assert.deepEqual(messages.pop(), {advisor: 'equipCandidate'});
+  assert.equal(elements['adv-compare-card'].hidden, true);
+
+  // Strict MECE 3+1 Left Rail: Library -> Toolbox (knowledge + boss + enchant + AA) -> Inline Settings close
+  elements['nav-library'].onclick();
+  assert.equal(context.document.body.dataset.view, 'library');
+  elements['nav-tools'].onclick();
+  assert.equal(context.document.body.dataset.view, 'tools');
+  assert.equal(elements['toolbox-view'].hidden, false);
+  const tbMsgs = messages.splice(0);
+  assert.ok(tbMsgs.some(m => m.advisor === 'toolboxInit'));
+  assert.ok(tbMsgs.some(m => m.advisor === 'enchantPool'));
+
+  context.advisorToolbox({
+    knowledge: {
+      cards: [{id: 'cube.horadric_basics', domain: 'cube', season: 'S16', verifiedAt: '2026-12-29', title: '赫拉迪姆魔盒', summary: 'S16 魔盒说明', steps: ['第一步'], avoid: '避坑提示'},
+              {id: 'crafting.anti_brick_order', domain: 'crafting', season: 'S16', verifiedAt: '2026-12-29', title: '防砖铁律', summary: '先回火再附魔', steps: ['回火'], avoid: '别盲洗'}],
+      runes: [{key: 'Rune_Condition_OnMove', nameZh: '跋', action: 'keep', note: '核心必留'},
+              {key: 'Rune_Condition_OnEvade', nameZh: '杰姆', action: 'safe', note: '可3合1'}],
+    },
+    bosses: {bosses: [{name: '瓦尔申', location: '恶念地穴', materials: '12× 恶念之心', ticketSource: '低语宝箱', drops: [{key: 'Chest_Unique_Sorc_002', name: '无限法衣'}]}]},
+  });
+  assert.equal(elements['tb-enc-rules'].children.length, 1);
+  assert.equal(elements['tb-boss-grid'].children.length, 1);
+  assert.equal(elements['tb-knowledge-grid'].children.length, 2);
+  assert.equal(elements['tb-rune-grid'].children.length, 2);
+
+  context.advisorEnchantPool({poolSize: 53, totalWeight: 1000, affixes: [{key: 'cdr', label: '冷却缩减', weight: 22, perRollPct: 4.5, expectedRolls: 23}]});
+  assert.equal(elements['tb-enc-tbody'].children.length, 1);
+
+  elements['tb-aa-next'].onclick();
+  assert.equal(elements['tb-aa-kills'].textContent, '1');
+  elements['tb-aa-reset'].onclick();
+  assert.equal(elements['tb-aa-kills'].textContent, '0');
+
+  // Inline Settings closes back to previous view without modal popup
+  elements['settings-btn'].onclick();
+  assert.equal(elements['settings'].hidden, false);
+  assert.equal(context.document.body.dataset.view, 'settings');
+  elements['settings-close'].onclick();
+  assert.equal(elements['settings'].hidden, true);
+  assert.equal(context.document.body.dataset.view, 'tools');
 });
