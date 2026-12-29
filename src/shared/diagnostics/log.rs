@@ -242,7 +242,7 @@ impl LogLock {
             .collect();
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .map_err(io::Error::other)?;
-        match unsafe { WaitForSingleObject(handle, 200) } {
+        match unsafe { WaitForSingleObject(handle, 2000) } {
             WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(handle)),
             result => {
                 let error = if result == WAIT_TIMEOUT {
